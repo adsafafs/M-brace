@@ -1,19 +1,19 @@
 {
   "name": "M-brace",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "manifest_version": 1,
   "author": "adsafafs",
   "homepage_url": "https://github.com/adsafafs/M-brace",
   "description": "Video-game style D&D 5e combat for Owlbear Rodeo",
-  "icon": "./icons/logo.svg",
+  "icon": "/M-brace/icons/logo.svg",
   "action": {
     "title": "Arcane Arena",
-    "icon": "./icons/action.svg",
-    "popover": "./index.html",
+    "icon": "/M-brace/icons/action.svg",
+    "popover": "/M-brace/index.html",
     "width": 400,
     "height": 640
   },
-  "background_url": "./background.html",
+  "background_url": "/M-brace/background.html",
   "permissions": [
     {
       "name": "autoplay",
