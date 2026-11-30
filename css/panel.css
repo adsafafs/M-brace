@@ -514,30 +514,55 @@ label select {
   white-space: nowrap;
 }
 
+/* Combat log — a technical ledger, not a story feed */
 .log {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  max-height: 220px;
+  gap: 2px;
+  max-height: 240px;
   overflow-y: auto;
-  font-size: 11.5px;
-  line-height: 1.45;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  font-size: 10.5px;
+  line-height: 1.5;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 4px;
 }
 
 .log-entry {
-  padding: 5px 8px;
-  border-radius: 4px;
-  background: var(--bg-raised);
-  border-left: 3px solid var(--border);
+  padding: 2px 6px;
+  border-left: 2px solid var(--border);
   word-break: break-word;
+  color: var(--text);
+}
+
+.log-meta {
+  color: var(--text-dim);
+  opacity: 0.7;
+  margin-right: 8px;
+}
+
+.log-sep {
+  color: var(--text-dim);
+  opacity: 0.5;
+  margin: 0 6px;
+}
+
+.log-who {
+  font-weight: 700;
+}
+
+.log-entry.hit {
+  border-left-color: var(--accent);
 }
 
 .log-entry.crit {
   border-left-color: var(--gold);
-  background: linear-gradient(90deg, rgba(255, 209, 102, 0.12), var(--bg-raised));
 }
 
 .log-entry.miss {
+  border-left-color: var(--border);
   color: var(--text-dim);
 }
 
@@ -550,8 +575,8 @@ label select {
 }
 
 .log-entry.info {
+  border-left-color: transparent;
   color: var(--text-dim);
-  font-style: italic;
 }
 
 /* ---------- sheet tab ---------- */

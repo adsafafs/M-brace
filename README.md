@@ -41,7 +41,9 @@ No build step, no external CDN — the SDK is vendored in `js/vendor/`.
 - Attack buttons for every move on your sheet — click one, then click a target
   token on the map to strike
 - Room-wide toast banners for **CRIT**, **FUMBLE** and **DOWNED** moments
-- A combat log on every client that records each roll in full
+- Every hit, miss, crit, fumble, save and heal pops up as a notification for the
+  whole table (toggle in Setup); the Combat Log is the precise ledger behind it —
+  monospace, timestamped, round-tagged, every die and modifier, HP before → after
 
 **D&D 5e rules**
 

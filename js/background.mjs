@@ -16,6 +16,7 @@ import { applyTurnOp, repairTurn } from "./initiative.mjs";
 import { applyTurn, refreshRing, resetTurnState, setTurnPlayerId, setTurnPrefs, setTurnRole } from "./turns.mjs";
 
 let myRole = "PLAYER";
+let myPrefs = { ...DEFAULT_PREFS };
 
 /** Apply a damage/heal mutation to a token's sheet metadata (scene items) */
 async function applySheetMutation(targetId, mutation) {
@@ -82,17 +83,12 @@ async function handleMessage(data) {
   if (!data || typeof data !== "object") return;
   switch (data.type) {
     case "combat-event": {
-      // Toast banners for big moments
+      // The table-facing story of combat: every hit, miss, crit, save and
+      // heal is a notification for everyone. The panel log keeps the math.
       const e = data.event;
       if (!e || typeof e !== "object") return;
-      const label = `${e.attackerName || "Someone"} → ${e.targetName || "target"}`;
-      if (e.outcome === "crit") {
-        OBR.notification.show(`CRITICAL HIT! ${label} — ${e.amount} damage!`, "INFO").catch(() => {});
-      } else if (e.outcome === "fumble") {
-        OBR.notification.show(`FUMBLE! ${e.attackerName || "Someone"} rolls a natural 1...`, "WARNING").catch(() => {});
-      } else if (e.downed) {
-        OBR.notification.show(`${e.targetName || "Target"} is DOWNED!`, "ERROR").catch(() => {});
-      }
+      if (myPrefs.combatToasts === false) return;
+      showCombatToast(e);
       break;
     }
     case "gm-apply": {
@@ -129,6 +125,41 @@ async function handleMessage(data) {
   }
 }
 
+/** One short, loud line per combat event */
+function showCombatToast(e) {
+  const a = e.attackerName || "Someone";
+  const t = e.targetName || "the target";
+  const atk = e.attackName ? ` (${e.attackName})` : "";
+  const dmg = e.amount ? ` — ${e.amount} damage` : "";
+  const toast = (text, variant) => OBR.notification.show(text, variant).catch(() => {});
+  switch (e.outcome) {
+    case "crit":
+      toast(`💥 CRITICAL! ${a} crits ${t}${atk}${dmg}!`, "SUCCESS");
+      break;
+    case "hit":
+      toast(`⚔️ ${a} hits ${t}${atk}${dmg}`, "INFO");
+      break;
+    case "miss":
+      toast(`${a} misses ${t}${atk}`, "DEFAULT");
+      break;
+    case "fumble":
+      toast(`💀 ${a} fumbles${atk} — natural 1!`, "WARNING");
+      break;
+    case "heal":
+      toast(`✚ ${a} heals ${t} for ${e.amount || 0}`, "SUCCESS");
+      break;
+    case "save-pass":
+      toast(`🛡️ ${t} saves against ${a}${atk}${e.amount ? ` — ${e.amount} damage` : ""}`, "DEFAULT");
+      break;
+    case "save-fail":
+      toast(`🔥 ${t} fails the save vs ${a}${atk}${dmg}`, "INFO");
+      break;
+    default:
+      break;
+  }
+  if (e.downed) toast(`☠️ ${t} is DOWN!`, "ERROR");
+}
+
 /** Read personal preferences from player metadata */
 function readPrefs(meta) {
   const stored = meta?.[PREFS_KEY];
@@ -149,7 +180,8 @@ OBR.onReady(async () => {
     /* unknown id */
   }
   try {
-    setTurnPrefs(readPrefs(await OBR.player.getMetadata()));
+    myPrefs = readPrefs(await OBR.player.getMetadata());
+    setTurnPrefs(myPrefs);
   } catch {
     /* defaults */
   }
@@ -168,7 +200,8 @@ OBR.onReady(async () => {
       setBarRole(myRole);
       setTurnRole(myRole);
     }
-    setTurnPrefs(readPrefs(player.metadata));
+    myPrefs = readPrefs(player.metadata);
+    setTurnPrefs(myPrefs);
   });
 
   // Turn pointer lives in scene metadata

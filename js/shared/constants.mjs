@@ -36,6 +36,7 @@ export const DEFAULT_SETTINGS = {
 export const DEFAULT_PREFS = {
   followTurns: true,
   turnToasts: true,
+  combatToasts: true,
 };
 
 /** 5e conditions (plus Concentrating, which tables track the same way) */

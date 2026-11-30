@@ -72,9 +72,28 @@ const el = {
   turnList: $("turn-list"),
 };
 
+/* ---------------------------------------------------------- combat log
+ * The log is the technical record: every die, every modifier, every HP
+ * delta. The exciting part (hits, crits, downs) is shown as notifications
+ * to the whole table by background.mjs, so nothing here needs to shout.
+ */
+function stamp() {
+  const d = new Date();
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  const ss = String(d.getSeconds()).padStart(2, "0");
+  return `${hh}:${mm}:${ss}`;
+}
+
 function addLog(text, kind = "info") {
-  state.log.unshift({ text, kind });
-  if (state.log.length > 80) state.log.pop();
+  logLine(kind, [text]);
+}
+
+/** cells: array of strings, rendered as separated columns on one line */
+function logLine(kind, cells) {
+  const round = state.turn?.active ? `R${state.turn.round}` : "--";
+  state.log.unshift({ kind, time: stamp(), round, cells: cells.filter(Boolean) });
+  if (state.log.length > 120) state.log.pop();
   renderLog();
 }
 
@@ -83,9 +102,50 @@ function renderLog() {
   for (const entry of state.log) {
     const div = document.createElement("div");
     div.className = `log-entry ${entry.kind}`;
-    div.textContent = entry.text;
+    const meta = document.createElement("span");
+    meta.className = "log-meta";
+    meta.textContent = `${entry.time} ${entry.round}`;
+    div.appendChild(meta);
+    entry.cells.forEach((cell, i) => {
+      if (i > 0) {
+        const sep = document.createElement("span");
+        sep.className = "log-sep";
+        sep.textContent = "│";
+        div.appendChild(sep);
+      }
+      const c = document.createElement("span");
+      c.className = "log-cell" + (i === 0 ? " log-who" : "");
+      c.textContent = cell;
+      div.appendChild(c);
+    });
     el.log.appendChild(div);
   }
+}
+
+/** Format one damage/heal component: "1d6+2 [3+2] = 5 slashing" */
+function dmgCell(d, roll) {
+  const expr = `${d.dice}${d.bonus ? (d.bonus > 0 ? "+" : "") + d.bonus : ""}`;
+  return `${expr} ${roll.detail} = ${roll.total}${d.type ? " " + d.type : ""}`;
+}
+
+/** "Boar HP 10→5 (temp 3→0)" or the reason it was not applied */
+function hpCell(name, before, { damage = 0, healing = 0 }, applyResult) {
+  if (!before) return "no sheet";
+  if (applyResult === "fallback") return `${name}: GM applies`;
+  if (applyResult !== "applied") return "HP not applied";
+  if (healing) {
+    const after = Math.min(before.maxHp, before.hp + healing);
+    return `${name} HP ${before.hp}→${after}/${before.maxHp}`;
+  }
+  const absorbed = Math.min(before.tempHp || 0, damage);
+  const after = Math.max(0, before.hp - (damage - absorbed));
+  const temp = absorbed ? ` (temp ${before.tempHp}→${before.tempHp - absorbed})` : "";
+  return `${name} HP ${before.hp}→${after}/${before.maxHp}${temp}`;
+}
+
+/** Broadcast a combat event to every client (including this one) */
+function emitCombat(event) {
+  return OBR.broadcast.sendMessage(CHANNEL, { type: "combat-event", event }, { destination: "ALL" }).catch(() => {});
 }
 
 function hpColorOf(pct) {
@@ -311,7 +371,7 @@ function wireTurns() {
       return;
     }
     const rolls = await addToInitiative(tokens);
-    for (const r of rolls) addLog(`Initiative — ${r.name}: ${r.total} (d20 ${r.d20} ${formatMod(r.bonus)})`, "info");
+    for (const r of rolls) logLine("info", [`${r.name} › Initiative`, `d20[${r.d20}] ${formatMod(r.bonus)} = ${r.total}`]);
   });
   $("t-roll").addEventListener("click", async () => {
     const mine = state.order.filter((c) => myToken(c));
@@ -320,7 +380,7 @@ function wireTurns() {
       return;
     }
     const rolls = await rerollInitiative(mine.map((c) => c.item));
-    for (const r of rolls) addLog(`Initiative — ${r.name}: ${r.total} (d20 ${r.d20} ${formatMod(r.bonus)})`, "info");
+    for (const r of rolls) logLine("info", [`${r.name} › Initiative`, `d20[${r.d20}] ${formatMod(r.bonus)} = ${r.total}`]);
   });
   $("t-clear").addEventListener("click", async () => {
     if (!state.order.length) return;
@@ -417,28 +477,20 @@ async function resolveAttack(attack, targetItem, acOverride = null) {
     for (const d of attack.damage) {
       const roll = rollDamage(`${d.dice}${d.bonus ? (d.bonus > 0 ? "+" : "") + d.bonus : ""}`, false);
       amount += roll.total;
-      parts.push(roll.detail);
+      parts.push(dmgCell(d, roll));
     }
     let applyResult = "none";
+    const before = targetSheet ? { ...targetSheet } : null;
     if (state.settings.autoApplyDamage && targetSheet) {
-      const before = { ...targetSheet };
       applyResult = await applyToTarget(targetItem.id, { healing: amount }, before);
     }
-    await OBR.broadcast.sendMessage(CHANNEL, {
-      type: "combat-event",
-      event: {
-        outcome: "heal",
-        attackerName: attacker.name,
-        targetName,
-        amount,
-      },
-    });
-    addLog(
-      `${attacker.name} heals ${targetName} for ${amount}${parts.length ? ` (${parts.join(" + ")})` : ""}${
-        applyResult === "fallback" ? " — GM applies" : applyResult === "none" ? " — no sheet to track" : ""
-      }`,
-      "heal"
-    );
+    await emitCombat({ outcome: "heal", attackerName: attacker.name, attackName: attack.name, targetName, amount });
+    logLine("heal", [
+      `${attacker.name} › ${attack.name} → ${targetName}`,
+      parts.join(" + ") || `${amount}`,
+      `HEAL ${amount}`,
+      hpCell(targetName, before, { healing: amount }, applyResult),
+    ]);
     return;
   }
 
@@ -454,7 +506,7 @@ async function resolveAttack(attack, targetItem, acOverride = null) {
     for (const d of attack.damage) {
       const dmgRoll = rollDamage(`${d.dice}${d.bonus ? (d.bonus > 0 ? "+" : "") + d.bonus : ""}`, false);
       amount += dmgRoll.total;
-      parts.push(dmgRoll.detail);
+      parts.push(dmgCell(d, dmgRoll));
     }
     let finalAmount = amount;
     if (passed && save.halfOnSuccess) finalAmount = Math.floor(amount / 2);
@@ -462,28 +514,29 @@ async function resolveAttack(attack, targetItem, acOverride = null) {
 
     let downed = false;
     let applyResult = "none";
+    const before = targetSheet ? { ...targetSheet } : null;
     if (state.settings.autoApplyDamage && targetSheet && finalAmount > 0) {
-      const before = { ...targetSheet };
       applyResult = await applyToTarget(targetItem.id, { damage: finalAmount }, before);
       downed = before.hp > 0 && before.hp - Math.max(0, finalAmount - before.tempHp) <= 0;
     }
 
-    await OBR.broadcast.sendMessage(CHANNEL, {
-      type: "combat-event",
-      event: {
-        outcome: passed ? "save-pass" : "save-fail",
-        attackerName: attacker.name,
-        targetName,
-        amount: finalAmount,
-        downed,
-      },
+    await emitCombat({
+      outcome: passed ? "save-pass" : "save-fail",
+      attackerName: attacker.name,
+      attackName: attack.name,
+      targetName,
+      amount: finalAmount,
+      downed,
     });
-    addLog(
-      `${attacker.name} — ${attack.name}: ${targetName} rolls ${save.ability.toUpperCase()} save ${saveTotal} vs DC ${save.dc} — ${
-        passed ? "SAVES" : "FAILS"
-      } (${finalAmount} damage)${applyResult === "fallback" ? " — GM applies" : ""}`,
-      passed ? "info" : "hit"
-    );
+    const result = passed ? (save.halfOnSuccess ? "PASS (½ dmg)" : "PASS (no dmg)") : "FAIL";
+    logLine(passed ? "miss" : "hit", [
+      `${attacker.name} › ${attack.name} → ${targetName}`,
+      `${save.ability.toUpperCase()} save d20[${roll.kept}] ${formatMod(bonus)} = ${saveTotal} vs DC ${save.dc}`,
+      result,
+      parts.length ? `${parts.join(" + ")}${finalAmount !== amount ? ` → ${finalAmount}` : ""}` : "",
+      finalAmount > 0 ? hpCell(targetName, before, { damage: finalAmount }, applyResult) : "",
+      downed ? "DOWN" : "",
+    ]);
     return;
   }
 
@@ -522,46 +575,37 @@ async function resolveAttack(attack, targetItem, acOverride = null) {
     for (const d of attack.damage) {
       const roll = rollDamage(`${d.dice}${d.bonus ? (d.bonus > 0 ? "+" : "") + d.bonus : ""}`, crit);
       amount += roll.total;
-      parts.push(roll.detail);
+      parts.push(dmgCell(d, roll));
     }
   }
 
   let downed = false;
   let applyResult = "none";
+  const before = targetSheet ? { ...targetSheet } : null;
   if (hit && amount > 0 && state.settings.autoApplyDamage && targetSheet) {
-    const before = { ...targetSheet };
     applyResult = await applyToTarget(targetItem.id, { damage: amount }, before);
     downed = before.hp > 0 && before.hp - Math.max(0, amount - before.tempHp) <= 0;
   }
 
   const outcome = crit ? "crit" : fumble ? "fumble" : hit ? "hit" : "miss";
 
-  await OBR.broadcast.sendMessage(CHANNEL, {
-    type: "combat-event",
-    event: {
-      outcome,
-      attackerName: attacker.name,
-      targetName,
-      amount,
-      downed,
-    },
-  });
+  await emitCombat({ outcome, attackerName: attacker.name, attackName: attack.name, targetName, amount, downed });
 
-  // Log line (never leaks the hidden AC number to players)
-  const rollText = autoHit
-    ? "auto-hit"
-    : `d20 ${d20.rolls.join("/")}${state.rollMode !== "normal" ? ` (${state.rollMode === "advantage" ? "adv" : "dis"})` : ""} ${formatMod(attack.toHit || 0)} = ${attackTotal} vs AC ${hidden && state.role !== "GM" ? "??" : ac}`;
-  if (outcome === "crit") {
-    addLog(`CRIT! ${attacker.name} — ${attack.name} → ${targetName}: ${amount} damage! ${rollText} ${parts.join(" + ")}`, "crit");
-  } else if (outcome === "fumble") {
-    addLog(`FUMBLE! ${attacker.name} — ${attack.name} rolls a natural 1 vs ${targetName}.`, "fumble");
-  } else if (outcome === "hit") {
-    addLog(`${attacker.name} — ${attack.name} hits ${targetName}: ${amount} damage. ${rollText} ${parts.join(" + ")}`, "hit");
-  } else {
-    addLog(`${attacker.name} — ${attack.name} misses ${targetName}. ${rollText}`, "miss");
-  }
-  if (applyResult === "fallback") addLog("HP will be applied by the GM (you lack edit permission).", "info");
-  if (downed) addLog(`${targetName} is DOWNED!`, "crit");
+  // Technical log line (never leaks a hidden AC number to players)
+  const acText = hidden && state.role !== "GM" ? "??" : ac;
+  const mode = state.rollMode === "advantage" ? " adv" : state.rollMode === "disadvantage" ? " dis" : "";
+  const rollCell = autoHit
+    ? `auto-hit vs AC ${acText}`
+    : `d20[${d20.rolls.join(",")}]${mode} ${formatMod(attack.toHit || 0)} = ${attackTotal} vs AC ${acText}`;
+  const resultCell = crit ? "CRIT" : fumble ? "NAT 1" : hit ? "HIT" : "MISS";
+  logLine(outcome, [
+    `${attacker.name} › ${attack.name} → ${targetName}`,
+    rollCell,
+    resultCell,
+    hit ? `${parts.join(" + ")}${parts.length > 1 ? ` = ${amount}` : ""}` : "",
+    hit && amount > 0 ? hpCell(targetName, before, { damage: amount }, applyResult) : "",
+    downed ? "DOWN" : "",
+  ]);
 }
 
 /* ---------------------------------------------------------- active token */
@@ -632,12 +676,14 @@ async function loadSettings() {
   $("s-autoapply").checked = state.settings.autoApplyDamage;
   $("s-follow").checked = state.prefs.followTurns !== false;
   $("s-toasts").checked = state.prefs.turnToasts !== false;
+  $("s-hits").checked = state.prefs.combatToasts !== false;
 }
 
 async function savePrefs() {
   state.prefs = {
     followTurns: $("s-follow").checked,
     turnToasts: $("s-toasts").checked,
+    combatToasts: $("s-hits").checked,
   };
   try {
     await OBR.player.setMetadata({ [PREFS_KEY]: state.prefs });
@@ -689,6 +735,7 @@ function wireUi() {
   // Settings
   $("s-follow").addEventListener("change", savePrefs);
   $("s-toasts").addEventListener("change", savePrefs);
+  $("s-hits").addEventListener("change", savePrefs);
   $("s-autoapply").addEventListener("change", async () => {
     state.settings.autoApplyDamage = $("s-autoapply").checked;
     try {
