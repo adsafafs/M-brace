@@ -5,7 +5,8 @@ export them from a token, or ask an AI assistant to generate them (see
 `docs/llm-prompt.md` or the copy button in the extension's Sheet tab).
 
 Import: select a token on the map, open the **Sheet** tab, paste the JSON into
-the box and press **Import to selected token**.
+the box and press **Import to selected token**. You can also right-click any
+token → **Edit Statblock** to edit every field in place.
 
 ## Full schema
 
@@ -21,6 +22,7 @@ the box and press **Import to selected token**.
   "initiativeBonus": 2,
   "abilities": { "str": 16, "dex": 10, "con": 14, "int": 10, "wis": 12, "cha": 8 },
   "saves": { "str": 5, "dex": 2, "con": 5, "int": 2, "wis": 4, "cha": -1 },
+  "conditions": ["Prone"],
   "showHpBar": true,
   "playersSeeHpBar": true,
   "attacks": [ ... ]
@@ -37,8 +39,9 @@ the box and press **Import to selected token**.
 | `initiativeBonus` | number | Display only |
 | `abilities` | object | 3-letter keys `str dex con int wis cha` (also accepts `STR`, `Strength`, ...) |
 | `saves` | object | Optional per-ability override; `null` (or missing) = use the ability modifier |
+| `conditions` | string[] | Any of the 5e conditions (`Blinded`, `Prone`, `Stunned`, ...) plus `Concentrating`; shown in the turn order |
 | `showHpBar` | boolean | Draw the HP bar for me |
-| `playersSeeHpBar` | boolean | Let other players see this token's HP bar (GM always sees it) |
+| `playersSeeHpBar` | boolean | Let other players see this token's HP bar, AC badge and exact HP in the turn order (GM always sees them) |
 | `attacks` | array | See below |
 
 ## Attack schema

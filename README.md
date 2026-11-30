@@ -1,14 +1,36 @@
 # Arcane Arena — 5e Combat for Owlbear Rodeo
 
 A D&D 5e combat addon for [Owlbear Rodeo](https://www.owlbear.rodeo).
-Players press attack buttons, click a target, and the roll resolves against the
-target's sheet: hits, crits, saves and heals are logged, big moments get a
-room-wide toast, and HP bars drop automatically.
+Right-click a token to edit its statblock or add it to initiative; run turns
+with the camera sliding to whoever acts next; press attack buttons and click a
+target to resolve the roll against its sheet — HP bars (with temp HP and an AC
+badge) update on every client automatically.
 
 Built for the current Owlbear Rodeo extension platform (manifest v1, SDK 3.x).
 No build step, no external CDN — the SDK is vendored in `js/vendor/`.
 
 ## Features
+
+**Statblocks on the token (context menu)**
+
+- Right-click any token → **Edit Statblock** (shortcut `E`) opens a popover
+  editor right there: HP with damage/heal buttons, temp HP, AC, speed,
+  abilities, saves, conditions, attacks and bar visibility
+- Players can edit too — if they lack edit rights on a token, the change is
+  relayed to the GM's client and applied there
+- Everything autosaves to the token's metadata, so it travels with the scene
+
+**Turns and initiative**
+
+- Right-click → **Add to Initiative** (shortcut `I`) rolls d20 + bonus for the
+  selected tokens; the **Turns** tab shows the order with HP/AC (or just
+  "Bloodied"/"Down" for creatures the GM keeps private)
+- Start / Next / Previous / End, editable initiative values, "Roll all",
+  click-to-focus — hidden monsters stay hidden from players but still get
+  their turn
+- When the turn changes, every client gets a toast, a gold ring under the
+  active token, and a smooth camera slide to it at the current zoom (both
+  are per-player toggles in Setup)
 
 **One-click combat**
 
@@ -30,8 +52,8 @@ No build step, no external CDN — the SDK is vendored in `js/vendor/`.
 
 - Simple character sheet on every token: HP, AC, abilities, saves, speed,
   initiative
-- HP bars drawn under every sheet token (color-coded; GM sees all, players see
-  what they're allowed to)
+- HP bars drawn under every sheet token — color-coded health, a blue temp-HP
+  segment and an AC badge (GM sees all, players see what they're allowed to)
 - Preset attack library (weapons, cantrips, spells, heals, monster attacks)
 - Custom attack builder with all three kinds (attack / save / heal)
 - Quick NPC templates: one click attaches a ready monster (Goblin, Orc,
@@ -53,15 +75,17 @@ Full walkthrough: [`docs/installation.md`](docs/installation.md).
 
 ## Quick start at the table
 
-1. **GM**: drop a monster token, select it, open Arcane Arena → Library →
-   Quick NPC → "+" on a template (or Sheet → Import a monster JSON).
-2. **Players**: select your token, Sheet tab → import your character JSON
-   (generate one with the built-in AI prompt), then Combat tab.
-3. Click an attack → click a target on the map. That's it.
+1. **GM**: drop a monster token, right-click it → **Add Statblock** (or
+   Library → Quick NPC → "+" on a template, or Sheet → Import a monster JSON).
+2. **Players**: right-click your token → **Add Statblock**, or Sheet tab →
+   import your character JSON (generate one with the built-in AI prompt).
+3. Select everyone, right-click → **Add to Initiative**, then Turns tab →
+   **Start combat**. The camera slides to whoever is up.
+4. Combat tab: click an attack → click a target on the map. That's it.
 
 Advantage/disadvantage is a toggle at the top of the Combat tab. The Combat Log
-records every roll. The Setup tab has auto-apply, HP bar resync and the
-install link.
+records every roll. The Setup tab has camera-follow, turn notifications,
+auto-apply, HP bar resync and the install link.
 
 ## Character JSON
 
@@ -72,6 +96,7 @@ install link.
   "maxHp": 44, "hp": 44, "ac": 18, "speed": 25, "initiativeBonus": 2,
   "abilities": { "str": 16, "dex": 10, "con": 14, "int": 10, "wis": 12, "cha": 8 },
   "saves": { "str": 5, "dex": 2, "con": 5, "int": 2, "wis": 4, "cha": -1 },
+  "conditions": [],
   "attacks": [
     { "name": "Greatsword", "kind": "attack", "toHit": 5,
       "damage": [{ "dice": "2d6", "bonus": 3, "type": "slashing" }],
@@ -92,16 +117,22 @@ Examples: [`examples/`](examples/).
 ## How it works (for the curious)
 
 - `index.html` — the action popover UI (the panel you play from)
-- `background.html` — a persistent engine page every client runs:
-  toast notifications, HP bar maintenance, GM-fallback damage application
-- HP bars are **local scene items** (per client), so they need no scene
-  permissions
+- `background.html` — a persistent engine page every client runs: token
+  context menus, the turn engine (ring, camera, toasts), HP bar maintenance,
+  GM-fallback writes
+- `statblock.html` — the popover editor opened from the context menu
+- HP bars and the active-turn ring are **local scene items** (per client), so
+  they need no scene permissions
+- Initiative lives on each token (`rodeo.arcanearena.combat/initiative`), the
+  turn pointer in scene metadata (`rodeo.arcanearena.combat/turn`); turn
+  advancement is always computed on the GM's client so hidden creatures are
+  never skipped
 - Dice roll locally on each player's device; only results travel over the
   room's broadcast channel (16 KB messages, no server involved)
 - Character sheets live in token metadata under
   `rodeo.arcanearena.combat/sheet`, so they save with the scene
-- If a player lacks permission to edit a monster token, their attack result is
-  forwarded to the GM's client, which applies the HP change instead
+- If a player lacks permission to edit a token, their write (HP change,
+  statblock edit, initiative) is forwarded to the GM's client, which applies it
 - The SDK is bundled once into `js/vendor/obr-sdk.mjs`
   (`@owlbear-rodeo/sdk` 3.1.0, MIT license) — no runtime CDN dependency
 
@@ -110,10 +141,16 @@ Examples: [`examples/`](examples/).
 ```
 manifest.json            Extension manifest (OBR manifest v1)
 index.html               Combat panel (action popover)
+statblock.html           Statblock editor (context-menu popover)
 background.html          Persistent engine page
 js/
-  panel.mjs              Panel UI logic + 5e resolution
-  background.mjs         Engine: broadcasts, toasts, bars, GM fallback
+  panel.mjs              Panel UI logic + 5e resolution + Turns tab
+  statblock.mjs          Statblock editor logic
+  background.mjs         Engine: menus, turns, broadcasts, bars, GM fallback
+  menus.mjs              Token context menus
+  initiative.mjs         Turn order model + ops
+  turns.mjs              Active-turn ring, camera follow, turn toasts
+  store.mjs              Verified metadata writes with GM fallback
   bars.mjs               HP bars (local attachment items)
   shared/                Dice engine, sheet model, presets, constants
   vendor/obr-sdk.mjs     Vendored Owlbear Rodeo SDK (esbuild bundle)

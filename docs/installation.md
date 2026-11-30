@@ -29,12 +29,15 @@ permission.
 
 ## 3. First run (60 seconds)
 
-1. Drop a token on the map and select it.
-2. Open Arcane Arena → **Sheet** tab → paste a character JSON (see
-   `docs/character-format.md` or use the AI prompt) → **Import**.
-3. Go to the **Combat** tab → click an attack → click a target token on the map.
-4. The roll resolves against the target's sheet, HP bars update and the result
-   lands in the Combat Log.
+1. Drop a token on the map, right-click it → **Add Statblock**. Fill in HP and
+   AC (or paste a character JSON in the panel's **Sheet** tab instead — see
+   `docs/character-format.md` or use the AI prompt).
+2. Select the tokens that will fight, right-click → **Add to Initiative**.
+3. Open Arcane Arena → **Turns** tab → **Start combat**. The camera slides to
+   whoever is up; press **Next turn** to advance.
+4. **Combat** tab → click an attack → click a target token on the map. The roll
+   resolves against the target's sheet, HP bars update and the result lands in
+   the Combat Log.
 
 ## Updating
 
@@ -49,3 +52,6 @@ version.
 | "Manifest not found" when adding | Check GitHub Pages is enabled and the URL ends with `/manifest.json` |
 | Damage not applied to a monster | The attacking player lacks edit permission — the GM's client applies it as a fallback; make sure the GM is online, or grant players update permission in the room settings |
 | HP bars missing | Press Setup → "Resync HP bars"; check "Show HP bar" on the sheet and that playersSeeHpBar is enabled for that token |
+| Context menu items missing | They only appear on tokens on the Character or Mount layers; reload the room if the extension was just added |
+| Camera doesn't follow turns | Setup → "Camera follows the active turn"; the camera never moves to tokens hidden from you |
+| Next turn does nothing for a player | Turn advancement runs on the GM's client — make sure the GM is in the room. Players can only press Next on their own token's turn |

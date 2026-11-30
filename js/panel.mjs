@@ -11,6 +11,9 @@ import {
   ROLL_MODES,
   DAMAGE_TYPE_COLORS,
   DEFAULT_SETTINGS,
+  PREFS_KEY,
+  DEFAULT_PREFS,
+  INITIATIVE_KEY,
 } from "./shared/constants.mjs";
 import { rollD20, rollDamage, formatMod, parseDice, formatDice } from "./shared/dice.mjs";
 import {
@@ -21,14 +24,32 @@ import {
   applyHealing,
   saveBonus,
   normalizeAttack,
+  healthWord,
 } from "./shared/model.mjs";
 import { PRESET_ATTACKS, PRESET_NPCS } from "./shared/presets.mjs";
+import {
+  readTurn,
+  buildOrder,
+  addToInitiative,
+  rerollInitiative,
+  setInitiative,
+  removeFromInitiative,
+  turnOp,
+  canControlTurn,
+} from "./initiative.mjs";
+import { openStatblock } from "./menus.mjs";
+import { writeSheet } from "./store.mjs";
+import { focusToken } from "./turns.mjs";
 
 /* ------------------------------------------------------------------ state */
 const state = {
   role: "PLAYER",
   ready: false,
   settings: { ...DEFAULT_SETTINGS },
+  prefs: { ...DEFAULT_PREFS },
+  playerId: null,
+  turn: readTurn(null),
+  order: [],
   activeTokenId: null,
   activeSheet: null,
   rollMode: "normal",
@@ -65,6 +86,9 @@ const el = {
   sheetEditor: $("sheet-editor"),
   sheetNoToken: $("sheet-no-token"),
   installLink: $("install-link"),
+  turnRound: $("turn-round"),
+  turnWho: $("turn-who"),
+  turnList: $("turn-list"),
 };
 
 /* ------------------------------------------------------------------ utils */
@@ -127,7 +151,8 @@ function renderCharCard() {
   el.hpFill.style.width = `${pct * 100}%`;
   el.hpFill.style.background = hpColorOf(pct);
   const saveBits = ABILITIES.map((a) => `${a.toUpperCase()} ${sheet.abilities[a]}`).join("  ");
-  el.charSub.textContent = `${sheet.sheetType === "npc" ? "NPC" : "PC"}  ·  ${saveBits}`;
+  const conds = sheet.conditions?.length ? `  ·  ${sheet.conditions.join(", ")}` : "";
+  el.charSub.textContent = `${sheet.sheetType === "npc" ? "NPC" : "PC"}  ·  ${saveBits}${conds}`;
   el.libCharName.textContent = sheet.name;
 }
 
@@ -228,6 +253,152 @@ function renderManage() {
     });
     row.append(info, edit, del);
     el.manage.appendChild(row);
+  });
+}
+
+/* -------------------------------------------------------------- turns UI */
+function myToken(c) {
+  return state.role === "GM" || (c.ownerId && c.ownerId === state.playerId);
+}
+
+function renderTurns() {
+  const { turn, order } = state;
+  const current = order.find((c) => c.id === turn.currentId);
+  if (turn.active) {
+    el.turnRound.textContent = `Round ${turn.round}`;
+    el.turnWho.textContent = current ? `${current.name}'s turn` : "GM is taking a turn";
+  } else {
+    el.turnRound.textContent = "No combat running";
+    el.turnWho.textContent = order.length ? `${order.length} in the order — press Start.` : "Add tokens, then press Start.";
+  }
+  const control = canControlTurn(state.role, state.playerId, turn, order);
+  $("t-start").classList.toggle("hidden", turn.active);
+  $("t-prev").classList.toggle("hidden", !turn.active);
+  $("t-next").classList.toggle("hidden", !turn.active);
+  $("t-end").classList.toggle("hidden", !turn.active);
+  $("t-start").disabled = state.role !== "GM" || !order.length;
+  $("t-next").disabled = !control;
+  $("t-prev").disabled = state.role !== "GM";
+  $("t-end").disabled = state.role !== "GM";
+  $("t-clear").classList.toggle("hidden", state.role !== "GM");
+  $("t-roll").textContent = state.role === "GM" ? "Roll all" : "Roll mine";
+
+  el.turnList.innerHTML = "";
+  if (!order.length) {
+    const empty = document.createElement("div");
+    empty.className = "char-empty";
+    empty.textContent = "Nobody in the turn order yet. Select tokens and press “Add selected”, or right-click a token.";
+    el.turnList.appendChild(empty);
+    return;
+  }
+  order.forEach((c, index) => {
+    const row = document.createElement("div");
+    row.className = `turn-row${c.id === turn.currentId && turn.active ? " active" : ""}${c.sheet && c.sheet.hp <= 0 ? " down" : ""}`;
+    const editable = myToken(c);
+
+    const init = document.createElement("input");
+    init.type = "number";
+    init.className = "turn-init";
+    init.value = c.initiative;
+    init.title = editable ? "Initiative (edit to reorder)" : "Initiative";
+    init.disabled = !editable;
+    init.addEventListener("change", async () => {
+      const v = parseInt(init.value, 10);
+      if (!Number.isFinite(v)) return;
+      await setInitiative(c.item, v);
+    });
+
+    const info = document.createElement("button");
+    info.className = "turn-info";
+    info.title = "Focus camera";
+    const name = document.createElement("span");
+    name.className = "turn-name";
+    name.textContent = `${index + 1}. ${c.name}${c.hidden ? " (hidden)" : ""}`;
+    const sub = document.createElement("span");
+    sub.className = "turn-sub";
+    sub.textContent = turnSubtitle(c);
+    info.append(name, sub);
+    info.addEventListener("click", async () => {
+      try {
+        await OBR.player.select([c.id]);
+      } catch {
+        /* selection not permitted */
+      }
+      focusToken(c.id).catch(() => {});
+    });
+
+    const del = document.createElement("button");
+    del.className = "btn-small btn-danger";
+    del.textContent = "✕";
+    del.title = "Remove from order";
+    del.disabled = !editable;
+    del.addEventListener("click", () => removeFromInitiative([c.id]).catch(() => {}));
+
+    row.append(init, info, del);
+    el.turnList.appendChild(row);
+  });
+}
+
+function turnSubtitle(c) {
+  const bits = [];
+  const sheet = c.sheet;
+  if (!sheet) return "no statblock";
+  const seeNumbers = state.role === "GM" || sheet.playersSeeHpBar !== false;
+  if (seeNumbers) {
+    bits.push(`HP ${sheet.hp}/${sheet.maxHp}${sheet.tempHp ? ` +${sheet.tempHp}` : ""}`);
+    bits.push(`AC ${sheet.ac}`);
+  } else {
+    bits.push(healthWord(sheet));
+  }
+  if (sheet.conditions?.length) bits.push(sheet.conditions.join(", "));
+  return bits.join("  ·  ");
+}
+
+async function refreshOrder(items = null) {
+  try {
+    const all = items || (await OBR.scene.items.getItems((i) => Boolean(i.metadata?.[INITIATIVE_KEY])));
+    state.order = buildOrder(all, state.role);
+  } catch {
+    state.order = [];
+  }
+  renderTurns();
+}
+
+async function selectedTokens() {
+  const selection = await OBR.player.getSelection();
+  if (!selection || !selection.length) return [];
+  const items = await OBR.scene.items.getItems((i) => selection.includes(i.id));
+  return items.filter((i) => isImage(i) && !i.attachedTo);
+}
+
+function wireTurns() {
+  $("t-start").addEventListener("click", () => turnOp("start"));
+  $("t-next").addEventListener("click", () => turnOp("next"));
+  $("t-prev").addEventListener("click", () => turnOp("prev"));
+  $("t-end").addEventListener("click", () => turnOp("end"));
+  $("t-add").addEventListener("click", async () => {
+    const tokens = (await selectedTokens()).filter((t) => !t.metadata?.[INITIATIVE_KEY]);
+    if (!tokens.length) {
+      addLog("Select one or more tokens on the map first (that aren't already in the order).", "info");
+      return;
+    }
+    const rolls = await addToInitiative(tokens);
+    for (const r of rolls) addLog(`Initiative — ${r.name}: ${r.total} (d20 ${r.d20} ${formatMod(r.bonus)})`, "info");
+  });
+  $("t-roll").addEventListener("click", async () => {
+    const mine = state.order.filter((c) => myToken(c));
+    if (!mine.length) {
+      addLog("Nothing to roll — add your token to the order first.", "info");
+      return;
+    }
+    const rolls = await rerollInitiative(mine.map((c) => c.item));
+    for (const r of rolls) addLog(`Initiative — ${r.name}: ${r.total} (d20 ${r.d20} ${formatMod(r.bonus)})`, "info");
+  });
+  $("t-clear").addEventListener("click", async () => {
+    if (!state.order.length) return;
+    await turnOp("end");
+    await removeFromInitiative(state.order.map((c) => c.id));
+    addLog("Turn order cleared.", "info");
   });
 }
 
@@ -533,14 +704,9 @@ async function resolveAttack(attack, targetItem, acOverride = null) {
 
 /* --------------------------------------------------------- sheet persist */
 async function attachSheetTo(tokenId, sheet) {
-  await OBR.scene.items.updateItems(
-    (i) => i.id === tokenId,
-    (drafts) => {
-      for (const draft of drafts) {
-        draft.metadata[SHEET_KEY] = sheet;
-      }
-    }
-  );
+  const result = await writeSheet(tokenId, sheet);
+  if (result === "fallback") addLog("Sheet sent to the GM to apply (you lack edit permission on that token).", "info");
+  else if (result === "none") addLog("Could not write the sheet to that token.", "info");
 }
 
 async function persistSheet(sheet) {
@@ -763,6 +929,7 @@ function exportJson() {
     initiativeBonus: sheet.initiativeBonus,
     abilities: sheet.abilities,
     saves: sheet.saves,
+    conditions: sheet.conditions || [],
     showHpBar: sheet.showHpBar,
     playersSeeHpBar: sheet.playersSeeHpBar,
     attacks: sheet.attacks.map((a) => ({
@@ -835,7 +1002,30 @@ async function loadSettings() {
   } catch {
     /* defaults */
   }
+  try {
+    const meta = await OBR.player.getMetadata();
+    const stored = meta?.[PREFS_KEY];
+    if (stored && typeof stored === "object") {
+      state.prefs = { ...DEFAULT_PREFS, ...stored };
+    }
+  } catch {
+    /* defaults */
+  }
   $("s-autoapply").checked = state.settings.autoApplyDamage;
+  $("s-follow").checked = state.prefs.followTurns !== false;
+  $("s-toasts").checked = state.prefs.turnToasts !== false;
+}
+
+async function savePrefs() {
+  state.prefs = {
+    followTurns: $("s-follow").checked,
+    turnToasts: $("s-toasts").checked,
+  };
+  try {
+    await OBR.player.setMetadata({ [PREFS_KEY]: state.prefs });
+  } catch {
+    /* non-fatal */
+  }
 }
 
 /* ------------------------------------------------------------------- init */
@@ -873,6 +1063,10 @@ function wireUi() {
   });
 
   // Sheet form
+  $("open-statblock").addEventListener("click", () => {
+    if (!state.activeTokenId) return;
+    openStatblock(state.activeTokenId).catch(() => addLog("Could not open the statblock editor.", "info"));
+  });
   $("save-sheet").addEventListener("click", async () => {
     const sheet = readSheetForm();
     await persistSheet(sheet);
@@ -947,6 +1141,8 @@ function wireUi() {
   $("c-cancel").addEventListener("click", resetBuilder);
 
   // Settings
+  $("s-follow").addEventListener("change", savePrefs);
+  $("s-toasts").addEventListener("change", savePrefs);
   $("s-autoapply").addEventListener("change", async () => {
     state.settings.autoApplyDamage = $("s-autoapply").checked;
     try {
@@ -982,10 +1178,22 @@ OBR.onReady(async () => {
 
   await applyTheme();
   OBR.theme.onChange(() => applyTheme());
+  try {
+    state.playerId = await OBR.player.getId();
+  } catch {
+    state.playerId = null;
+  }
   await loadSettings();
   wireUi();
+  wireTurns();
   renderLibrary();
   resetBuilder();
+  try {
+    state.turn = readTurn(await OBR.scene.getMetadata());
+  } catch {
+    state.turn = readTurn(null);
+  }
+  await refreshOrder();
   addLog("Arcane Arena ready. Select your character token to begin.", "info");
 
   // React to selection changes (targeting + active character)
@@ -993,13 +1201,15 @@ OBR.onReady(async () => {
     if (player.role !== state.role) {
       state.role = player.role;
       el.badge.textContent = state.role === "GM" ? "GM" : "connected";
+      refreshOrder().catch(() => {});
     }
     handleSelectionChange().catch(() => {});
   });
 
   // React to scene changes (HP updated elsewhere, tokens added/removed)
   let sceneTimer = null;
-  OBR.scene.items.onChange(() => {
+  OBR.scene.items.onChange((items) => {
+    refreshOrder(items).catch(() => {});
     clearTimeout(sceneTimer);
     sceneTimer = setTimeout(async () => {
       if (!state.activeTokenId) return;
@@ -1035,6 +1245,19 @@ OBR.onReady(async () => {
       state.settings = { ...DEFAULT_SETTINGS, ...stored };
       $("s-autoapply").checked = state.settings.autoApplyDamage;
     }
+    state.turn = readTurn(meta);
+    renderTurns();
+  });
+
+  // Scene switches: reload the turn order
+  OBR.scene.onReadyChange(async (ready) => {
+    if (!ready) return;
+    try {
+      state.turn = readTurn(await OBR.scene.getMetadata());
+    } catch {
+      state.turn = readTurn(null);
+    }
+    await refreshOrder();
   });
 
   // Initial selection

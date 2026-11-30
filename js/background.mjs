@@ -1,14 +1,19 @@
 /**
  * Arcane Arena — persistent background engine
  * Loaded by Owlbear Rodeo via `background_url`. Handles:
+ *  - token context menus (statblock editor, initiative)
+ *  - turn engine: active-turn ring, camera follow, turn toasts
  *  - combat event broadcasts → toasts
  *  - HP bar maintenance
- *  - GM-fallback damage application (when a player lacks edit permission)
+ *  - GM-fallback writes (when a player lacks edit permission)
  */
 import OBR from "./vendor/obr-sdk.mjs";
-import { CHANNEL, SHEET_KEY } from "./shared/constants.mjs";
+import { CHANNEL, SHEET_KEY, PREFS_KEY, DEFAULT_PREFS } from "./shared/constants.mjs";
 import { applyDamage, applyHealing, applyTempHp, normalizeSheet } from "./shared/model.mjs";
 import { queueBarSync, fullBarSync, setBarRole } from "./bars.mjs";
+import { registerContextMenus } from "./menus.mjs";
+import { applyTurnOp, repairTurn } from "./initiative.mjs";
+import { applyTurn, refreshRing, resetTurnState, setTurnPlayerId, setTurnPrefs, setTurnRole } from "./turns.mjs";
 
 let myRole = "PLAYER";
 
@@ -24,15 +29,9 @@ async function applySheetMutation(targetId, mutation) {
           if (!raw || typeof raw !== "object") continue;
           try {
             const sheet = normalizeSheet(raw);
-            if (mutation.damage) {
-              applyDamage(sheet, mutation.damage);
-            }
-            if (mutation.healing) {
-              applyHealing(sheet, mutation.healing);
-            }
-            if (mutation.tempHp) {
-              applyTempHp(sheet, mutation.tempHp);
-            }
+            if (mutation.damage) applyDamage(sheet, mutation.damage);
+            if (mutation.healing) applyHealing(sheet, mutation.healing);
+            if (mutation.tempHp) applyTempHp(sheet, mutation.tempHp);
             draft.metadata[SHEET_KEY] = sheet;
             applied = true;
           } catch {
@@ -45,6 +44,37 @@ async function applySheetMutation(targetId, mutation) {
     applied = false;
   }
   return applied;
+}
+
+/** GM fallback: apply a metadata patch to items on behalf of a player */
+async function applyItemPatch(ids, patch) {
+  if (!Array.isArray(ids) || !patch || typeof patch !== "object") return;
+  // Sheets are re-normalized so a malformed payload can't poison a token
+  const safe = {};
+  for (const [key, value] of Object.entries(patch)) {
+    if (key === SHEET_KEY && value) {
+      try {
+        safe[key] = normalizeSheet(value);
+      } catch {
+        continue;
+      }
+    } else {
+      safe[key] = value;
+    }
+  }
+  await OBR.scene.items
+    .updateItems(
+      (item) => ids.includes(item.id),
+      (drafts) => {
+        for (const draft of drafts) {
+          for (const [key, value] of Object.entries(safe)) {
+            if (value === null || value === undefined) delete draft.metadata[key];
+            else draft.metadata[key] = value;
+          }
+        }
+      }
+    )
+    .catch(() => {});
 }
 
 /** Handle one broadcast message */
@@ -75,6 +105,21 @@ async function handleMessage(data) {
       });
       break;
     }
+    case "gm-update-item": {
+      if (myRole !== "GM") return;
+      await applyItemPatch(data.ids, data.patch);
+      break;
+    }
+    case "gm-scene-metadata": {
+      if (myRole !== "GM" || typeof data.key !== "string") return;
+      await OBR.scene.setMetadata({ [data.key]: data.value }).catch(() => {});
+      break;
+    }
+    case "turn-op": {
+      if (myRole !== "GM") return;
+      await applyTurnOp(data.op);
+      break;
+    }
     case "resync-bars": {
       await fullBarSync();
       break;
@@ -84,6 +129,12 @@ async function handleMessage(data) {
   }
 }
 
+/** Read personal preferences from player metadata */
+function readPrefs(meta) {
+  const stored = meta?.[PREFS_KEY];
+  return stored && typeof stored === "object" ? { ...DEFAULT_PREFS, ...stored } : { ...DEFAULT_PREFS };
+}
+
 OBR.onReady(async () => {
   try {
     myRole = await OBR.player.getRole();
@@ -91,35 +142,66 @@ OBR.onReady(async () => {
     myRole = "PLAYER";
   }
   setBarRole(myRole);
+  setTurnRole(myRole);
+  try {
+    setTurnPlayerId(await OBR.player.getId());
+  } catch {
+    /* unknown id */
+  }
+  try {
+    setTurnPrefs(readPrefs(await OBR.player.getMetadata()));
+  } catch {
+    /* defaults */
+  }
+
+  await registerContextMenus().catch(() => {});
 
   // Broadcasts
   OBR.broadcast.onMessage(CHANNEL, (event) => {
     handleMessage(event.data).catch(() => {});
   });
 
-  // Player changes: role (bar visibility)
+  // Player changes: role (bar visibility) + personal prefs
   OBR.player.onChange((player) => {
     if (player.role !== myRole) {
       myRole = player.role;
       setBarRole(myRole);
+      setTurnRole(myRole);
     }
+    setTurnPrefs(readPrefs(player.metadata));
+  });
+
+  // Turn pointer lives in scene metadata
+  OBR.scene.onMetadataChange((meta) => {
+    applyTurn(meta).catch(() => {});
   });
 
   // Scene lifecycle
   OBR.scene.onReadyChange(async (ready) => {
+    await resetTurnState();
     if (ready) {
       await fullBarSync().catch(() => {});
+      const meta = await OBR.scene.getMetadata().catch(() => ({}));
+      await applyTurn(meta).catch(() => {});
     }
   });
 
-  // Keep bars in sync with token/sheet changes (debounced inside)
+  // Keep bars + ring in sync with token/sheet changes (bars debounce inside)
+  let ringTimer = null;
   OBR.scene.items.onChange((items) => {
     queueBarSync(items);
+    clearTimeout(ringTimer);
+    ringTimer = setTimeout(() => {
+      refreshRing(items).catch(() => {});
+      if (myRole === "GM") repairTurn(items).catch(() => {});
+    }, 200);
   });
 
   // Initial pass once the scene is ready
   const ready = await OBR.scene.isReady().catch(() => false);
   if (ready) {
     await fullBarSync().catch(() => {});
+    const meta = await OBR.scene.getMetadata().catch(() => ({}));
+    await applyTurn(meta).catch(() => {});
   }
 });
