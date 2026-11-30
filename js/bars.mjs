@@ -7,6 +7,7 @@
 import OBR, { buildShape, buildText, isImage } from "./vendor/obr-sdk.mjs";
 import { SHEET_KEY, ID } from "./shared/constants.mjs";
 import { sheetFromItem } from "./shared/model.mjs";
+import { itemBounds, withTimeout } from "./geometry.mjs";
 
 /** Single metadata key; the value names the part ("bg" | "fill" | "temp" | "text" | "ac" | "actext") */
 const BAR_KEY = `${ID}/bar`;
@@ -268,10 +269,14 @@ function updateDrafts(drafts, token, sheet, g) {
   }
 }
 
-/** Serialize all sync operations so concurrent syncs can't duplicate bars */
+/**
+ * Serialize all sync operations so concurrent syncs can't duplicate bars.
+ * Each task is time-boxed: a single stalled host call must never block
+ * every future bar update behind it.
+ */
 let syncChain = Promise.resolve();
 function serialized(task) {
-  const run = syncChain.then(task);
+  const run = syncChain.then(() => withTimeout(task(), 6000, "bar sync timed out"));
   syncChain = run.then(
     () => {},
     () => {}
@@ -303,16 +308,6 @@ function canSeeBar(sheet) {
   return sheet.playersSeeHpBar !== false;
 }
 
-/** Bounds for one token (the SDK returns a single BoundingBox for the id list) */
-async function tokenBounds(id) {
-  try {
-    const bounds = await OBR.scene.items.getItemBounds([id]);
-    return bounds && Number.isFinite(bounds.width) ? bounds : null;
-  } catch {
-    return null;
-  }
-}
-
 function isSheetToken(item) {
   return isImage(item) && Boolean(item.metadata?.[SHEET_KEY]) && !item.attachedTo;
 }
@@ -332,7 +327,7 @@ async function barSync(items = null) {
   for (const token of sheetTokens) {
     const sheet = sheetFromItem(token);
     if (!canSeeBar(sheet)) continue;
-    const bounds = await tokenBounds(token.id);
+    const bounds = await itemBounds(token);
     if (!bounds) continue;
     keep.add(token.id);
 
