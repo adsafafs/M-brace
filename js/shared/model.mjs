@@ -2,7 +2,7 @@
  * Arcane Arena — character sheet model
  * Schema, normalization (for LLM/JSON imports) and HP math.
  */
-import { ABILITIES, ID } from "./constants.mjs";
+import { ABILITIES, CONDITIONS, ID } from "./constants.mjs";
 import { parseDice } from "./dice.mjs";
 
 /** Ability modifier from a score (5e formula) */
@@ -31,9 +31,22 @@ export function defaultSheet(name = "New Character") {
     abilities,
     saves,
     attacks: [],
+    conditions: [],
     showHpBar: true,
     playersSeeHpBar: true,
   };
+}
+
+/** Normalize a list of condition names against the known 5e list */
+export function normalizeConditions(input) {
+  const list = Array.isArray(input) ? input : typeof input === "string" ? input.split(/[,;]/) : [];
+  const out = [];
+  for (const raw of list) {
+    const key = String(raw || "").trim().toLowerCase();
+    const match = CONDITIONS.find((c) => c.toLowerCase() === key);
+    if (match && !out.includes(match)) out.push(match);
+  }
+  return out.slice(0, CONDITIONS.length);
 }
 
 /** Coerce an arbitrary value into a finite integer with a fallback */
@@ -256,6 +269,7 @@ export function normalizeSheet(input) {
     abilities,
     saves,
     attacks,
+    conditions: normalizeConditions(source.conditions ?? source.status),
     showHpBar: source.showHpBar !== false && source.hpBar !== false,
     playersSeeHpBar: sheetType === "pc" ? source.playersSeeHpBar !== false : source.playersSeeHpBar === true,
   };
@@ -312,6 +326,17 @@ export function applyTempHp(sheet, amount) {
   const temp = Math.max(0, Math.trunc(amount));
   sheet.tempHp = Math.max(sheet.tempHp, temp);
   return sheet.tempHp;
+}
+
+/** Coarse health descriptor for players who may not see exact numbers */
+export function healthWord(sheet) {
+  if (!sheet) return "";
+  if (sheet.hp <= 0) return "Down";
+  const pct = sheet.hp / Math.max(1, sheet.maxHp);
+  if (pct <= 0.25) return "Critical";
+  if (pct <= 0.5) return "Bloodied";
+  if (pct < 1) return "Wounded";
+  return "Healthy";
 }
 
 /** Short ability summary for the panel header */

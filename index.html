@@ -34,6 +34,7 @@
 
     <nav id="tabs">
       <button data-tab="combat" class="tab-btn active">Combat</button>
+      <button data-tab="turns" class="tab-btn">Turns</button>
       <button data-tab="sheet" class="tab-btn">Sheet</button>
       <button data-tab="library" class="tab-btn">Library</button>
       <button data-tab="settings" class="tab-btn">Setup</button>
@@ -67,9 +68,36 @@
         <div id="log" class="log"></div>
       </section>
 
+      <!-- ============ TURNS ============ -->
+      <section id="tab-turns" class="tab">
+        <div id="turn-status" class="turn-status">
+          <div id="turn-round" class="turn-round">No combat running</div>
+          <div id="turn-who" class="turn-who">Add tokens, then press Start.</div>
+        </div>
+        <div class="row-btns turn-controls">
+          <button id="t-start" class="btn btn-primary">Start combat</button>
+          <button id="t-prev" class="btn" title="Previous turn">◀</button>
+          <button id="t-next" class="btn btn-primary">Next turn ▶</button>
+          <button id="t-end" class="btn btn-danger" title="End combat">End</button>
+        </div>
+        <div class="row-btns">
+          <button id="t-add" class="btn" title="Roll initiative for the selected tokens and add them">+ Add selected</button>
+          <button id="t-roll" class="btn" title="Re-roll initiative">Roll all</button>
+          <button id="t-clear" class="btn btn-danger" title="Remove everyone from the order">Clear</button>
+        </div>
+        <div id="turn-list" class="turn-list"></div>
+        <p class="hint">
+          Right-click any token → <b>Add to Initiative</b> (shortcut <b>I</b>) or <b>Edit Statblock</b> (<b>E</b>).
+          Click a name to focus the camera on it. The camera follows turns automatically — toggle it in Setup.
+        </p>
+      </section>
+
       <!-- ============ SHEET ============ -->
       <section id="tab-sheet" class="tab">
         <div id="sheet-editor" class="hidden">
+          <div class="row-btns">
+            <button id="open-statblock" class="btn">Open statblock editor ↗</button>
+          </div>
           <div class="grid2">
             <label>Name<input id="f-name" type="text" maxlength="48" /></label>
             <label>Type
@@ -199,6 +227,10 @@
 
       <!-- ============ SETTINGS ============ -->
       <section id="tab-settings" class="tab">
+        <h3 class="section-title">My Setup</h3>
+        <label class="check"><input id="s-follow" type="checkbox" checked /> Camera follows the active turn</label>
+        <label class="check"><input id="s-toasts" type="checkbox" checked /> Turn notifications</label>
+
         <h3 class="section-title">Table Settings <span class="gm-tag">(GM)</span></h3>
         <label class="check"><input id="s-autoapply" type="checkbox" checked /> Auto-apply damage to HP</label>
         <p class="hint">When off, rolls only show numbers — the GM tracks HP manually.</p>

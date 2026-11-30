@@ -1,15 +1,16 @@
 /**
  * Arcane Arena — HP bars
- * Draws a health bar + HP text under every token that has a character sheet.
- * Bars are LOCAL items (per client) so each player only sees what they should.
+ * Draws a health bar (with temp-HP segment), HP text and an AC badge under
+ * every token that has a character sheet. Bars are LOCAL items (per client)
+ * so each player only sees what they're allowed to.
  */
 import OBR, { buildShape, buildText, isImage } from "./vendor/obr-sdk.mjs";
 import { SHEET_KEY, ID } from "./shared/constants.mjs";
 import { sheetFromItem } from "./shared/model.mjs";
 
-const BAR_KEY = "rodeo.arcanearena.combat/bar";
-const BAR_BG_KEY = "rodeo.arcanearena.combat/bar-bg";
-const BAR_TEXT_KEY = "rodeo.arcanearena.combat/bar-text";
+/** Single metadata key; the value names the part ("bg" | "fill" | "temp" | "text" | "ac" | "actext") */
+const BAR_KEY = `${ID}/bar`;
+const PARTS = ["bg", "fill", "temp", "text", "ac", "actext"];
 
 /** Unique per-client ids for local bar items */
 let barCounter = 0;
@@ -34,91 +35,222 @@ function hpColor(pct) {
   return "#4caf50";
 }
 
+const TEMP_COLOR = "#4fc3f7";
+
 /** Compute bar geometry for a token from its world bounds */
 function barGeometry(bounds) {
-  const width = Math.max(60, Math.round(bounds.width * 0.9));
-  const height = 14;
+  const width = Math.max(64, Math.round(bounds.width * 0.9));
+  const height = Math.max(10, Math.min(18, Math.round(bounds.width * 0.09)));
+  const badge = Math.round(height * 1.7);
   return {
     width,
     height,
+    badge,
     x: bounds.center.x,
-    y: bounds.max.y + height / 2 + 10,
-    fontSize: Math.max(13, Math.round(Math.min(22, bounds.width * 0.12))),
+    y: bounds.max.y + height / 2 + 8,
+    fontSize: Math.max(12, Math.round(Math.min(22, bounds.width * 0.12))),
+    badgeFont: Math.max(10, Math.round(badge * 0.62)),
   };
 }
 
-/** Create the three bar items for a token */
+/** Everything that depends on the sheet + geometry, shared by build and update */
+function layout(sheet, g) {
+  const pct = Math.max(0, Math.min(1, sheet.hp / Math.max(1, sheet.maxHp)));
+  const fillWidth = Math.max(0.01, (g.width - 4) * pct);
+  const tempPct = Math.max(0, Math.min(1 - pct, (sheet.tempHp || 0) / Math.max(1, sheet.maxHp)));
+  const tempWidth = Math.max(0.01, (g.width - 4) * tempPct);
+  const left = g.x - g.width / 2 + 2;
+  return {
+    pct,
+    fillWidth,
+    tempWidth,
+    fillX: left + fillWidth / 2,
+    tempX: left + fillWidth + tempWidth / 2,
+    tempVisible: tempPct > 0.001,
+    label: sheet.hp <= 0 ? `${sheet.name} — DOWN` : `${sheet.hp}/${sheet.maxHp}${sheet.tempHp ? ` +${sheet.tempHp}` : ""}`,
+    labelY: g.y + g.height / 2 + 3,
+    badgeX: g.x - g.width / 2 - g.badge / 2 - 4,
+    badgeY: g.y,
+  };
+}
+
+function common(builder, token, part, z) {
+  return builder
+    .attachedTo(token.id)
+    .layer("ATTACHMENT")
+    .disableHit(true)
+    .disableAutoZIndex(true)
+    .zIndex(z)
+    .locked(true)
+    .visible(token.visible)
+    .metadata({ [BAR_KEY]: part });
+}
+
+/** Create all bar items for a token */
 function buildBarItems(token, sheet, bounds) {
   const g = barGeometry(bounds);
-  const pct = Math.max(0, Math.min(1, sheet.hp / sheet.maxHp));
-  const fillWidth = Math.max(0.01, g.width * pct);
+  const l = layout(sheet, g);
 
-  const bg = buildShape()
-    .id(barId("bg"))
-    .shapeType("RECTANGLE")
-    .width(g.width)
-    .height(g.height)
-    .position({ x: g.x, y: g.y })
-    .fillColor("#000000")
-    .fillOpacity(0.65)
-    .strokeColor("#000000")
-    .strokeOpacity(0.8)
-    .strokeWidth(1)
-    .attachedTo(token.id)
-    .layer("ATTACHMENT")
-    .disableHit(true)
-    .disableAutoZIndex(true)
-    .zIndex(500)
-    .visible(token.visible)
-    .metadata({ [BAR_BG_KEY]: true })
+  const bg = common(
+    buildShape()
+      .id(barId("bg"))
+      .shapeType("RECTANGLE")
+      .width(g.width)
+      .height(g.height)
+      .position({ x: g.x, y: g.y })
+      .fillColor("#000000")
+      .fillOpacity(0.7)
+      .strokeColor("#000000")
+      .strokeOpacity(0.9)
+      .strokeWidth(1),
+    token,
+    "bg",
+    500
+  ).build();
+
+  const fill = common(
+    buildShape()
+      .id(barId("fill"))
+      .shapeType("RECTANGLE")
+      .width(l.fillWidth)
+      .height(g.height - 4)
+      .position({ x: l.fillX, y: g.y })
+      .fillColor(hpColor(l.pct))
+      .fillOpacity(1)
+      .strokeOpacity(0)
+      .strokeWidth(0),
+    token,
+    "fill",
+    501
+  ).build();
+
+  const temp = common(
+    buildShape()
+      .id(barId("temp"))
+      .shapeType("RECTANGLE")
+      .width(l.tempWidth)
+      .height(g.height - 4)
+      .position({ x: l.tempX, y: g.y })
+      .fillColor(TEMP_COLOR)
+      .fillOpacity(0.95)
+      .strokeOpacity(0)
+      .strokeWidth(0),
+    token,
+    "temp",
+    502
+  )
+    .visible(token.visible && l.tempVisible)
     .build();
 
-  const fill = buildShape()
-    .id(barId("fill"))
-    .shapeType("RECTANGLE")
-    .width(fillWidth)
-    .height(g.height - 4)
-    .position({ x: g.x - g.width / 2 + fillWidth / 2, y: g.y })
-    .fillColor(hpColor(pct))
-    .fillOpacity(1)
-    .strokeOpacity(0)
-    .strokeWidth(0)
-    .attachedTo(token.id)
-    .layer("ATTACHMENT")
-    .disableHit(true)
-    .disableAutoZIndex(true)
-    .zIndex(501)
-    .visible(token.visible)
-    .metadata({ [BAR_KEY]: true })
-    .build();
+  const text = common(
+    buildText()
+      .id(barId("text"))
+      .textType("PLAIN")
+      .plainText(l.label)
+      .width(240)
+      .height("AUTO")
+      .fontSize(g.fontSize)
+      .fontWeight(700)
+      .fontFamily("Arial, Helvetica, sans-serif")
+      .textAlign("CENTER")
+      .textAlignVertical("TOP")
+      .fillColor("#ffffff")
+      .fillOpacity(1)
+      .strokeColor("#000000")
+      .strokeOpacity(0.8)
+      .strokeWidth(1)
+      .position({ x: g.x, y: l.labelY }),
+    token,
+    "text",
+    503
+  ).build();
 
-  const label = buildText()
-    .id(barId("label"))
-    .textType("PLAIN")
-    .plainText(sheet.hp <= 0 ? `${sheet.name} — DOWN` : `${sheet.hp}/${sheet.maxHp}`)
-    .width(220)
-    .height("AUTO")
-    .fontSize(g.fontSize)
-    .fontWeight(700)
-    .fontFamily("Arial, Helvetica, sans-serif")
-    .textAlign("CENTER")
-    .textAlignVertical("TOP")
-    .fillColor("#ffffff")
-    .fillOpacity(1)
-    .strokeColor("#000000")
-    .strokeOpacity(0.75)
-    .strokeWidth(1)
-    .position({ x: g.x, y: g.y + g.height / 2 + 4 })
-    .attachedTo(token.id)
-    .layer("ATTACHMENT")
-    .disableHit(true)
-    .disableAutoZIndex(true)
-    .zIndex(502)
-    .visible(token.visible)
-    .metadata({ [BAR_TEXT_KEY]: true })
-    .build();
+  const ac = common(
+    buildShape()
+      .id(barId("ac"))
+      .shapeType("CIRCLE")
+      .width(g.badge)
+      .height(g.badge)
+      .position({ x: l.badgeX, y: l.badgeY })
+      .fillColor("#1e2a44")
+      .fillOpacity(0.95)
+      .strokeColor("#90caf9")
+      .strokeOpacity(1)
+      .strokeWidth(2),
+    token,
+    "ac",
+    504
+  ).build();
 
-  return [bg, fill, label];
+  const actext = common(
+    buildText()
+      .id(barId("actext"))
+      .textType("PLAIN")
+      .plainText(String(sheet.ac))
+      .width(g.badge * 2)
+      .height(g.badge)
+      .fontSize(g.badgeFont)
+      .fontWeight(800)
+      .fontFamily("Arial, Helvetica, sans-serif")
+      .textAlign("CENTER")
+      .textAlignVertical("MIDDLE")
+      .fillColor("#ffffff")
+      .fillOpacity(1)
+      .strokeOpacity(0)
+      .strokeWidth(0)
+      .position({ x: l.badgeX, y: l.badgeY }),
+    token,
+    "actext",
+    505
+  ).build();
+
+  return [bg, fill, temp, text, ac, actext];
+}
+
+/** Update an existing set of bar parts in place */
+function updateDrafts(drafts, token, sheet, g) {
+  const l = layout(sheet, g);
+  for (const d of drafts) {
+    d.visible = token.visible;
+    switch (d.metadata[BAR_KEY]) {
+      case "bg":
+        d.width = g.width;
+        d.height = g.height;
+        d.position = { x: g.x, y: g.y };
+        break;
+      case "fill":
+        d.width = l.fillWidth;
+        d.height = g.height - 4;
+        d.position = { x: l.fillX, y: g.y };
+        d.style.fillColor = hpColor(l.pct);
+        break;
+      case "temp":
+        d.width = l.tempWidth;
+        d.height = g.height - 4;
+        d.position = { x: l.tempX, y: g.y };
+        d.visible = token.visible && l.tempVisible;
+        break;
+      case "text":
+        d.text.plainText = l.label;
+        d.text.style.fontSize = g.fontSize;
+        d.position = { x: g.x, y: l.labelY };
+        break;
+      case "ac":
+        d.width = g.badge;
+        d.height = g.badge;
+        d.position = { x: l.badgeX, y: l.badgeY };
+        break;
+      case "actext":
+        d.text.plainText = String(sheet.ac);
+        d.text.style.fontSize = g.badgeFont;
+        d.width = g.badge * 2;
+        d.height = g.badge;
+        d.position = { x: l.badgeX, y: l.badgeY };
+        break;
+      default:
+        break;
+    }
+  }
 }
 
 /** Serialize all sync operations so concurrent syncs can't duplicate bars */
@@ -150,90 +282,69 @@ export function queueBarSync(items) {
 
 /** Should this client see the bar for a sheet? */
 function canSeeBar(sheet) {
+  if (!sheet) return false;
   if (sheet.showHpBar === false) return false;
   if (role.current === "GM") return true;
   return sheet.playersSeeHpBar !== false;
 }
 
+/** Bounds for one token (the SDK returns a single BoundingBox for the id list) */
+async function tokenBounds(id) {
+  try {
+    const bounds = await OBR.scene.items.getItemBounds([id]);
+    return bounds && Number.isFinite(bounds.width) ? bounds : null;
+  } catch {
+    return null;
+  }
+}
+
+function isSheetToken(item) {
+  return isImage(item) && Boolean(item.metadata?.[SHEET_KEY]) && !item.attachedTo;
+}
+
 /** Sync bars for all sheet tokens found in the current scene */
 async function barSync(items = null) {
   if (!(await OBR.scene.isReady())) return;
-  let sheetTokens = [];
-  if (items) {
-    sheetTokens = items.filter((item) => isImage(item) && item.metadata?.[SHEET_KEY] && !item.attachedTo);
-  } else {
-    sheetTokens = (await OBR.scene.items.getItems((item) => isImage(item) && Boolean(item.metadata?.[SHEET_KEY]) && !item.attachedTo)).filter((t) => !t.attachedTo);
-  }
+  const sheetTokens = items ? items.filter(isSheetToken) : await OBR.scene.items.getItems(isSheetToken);
 
   // Existing bar items (local)
-  const localBars = await OBR.scene.local.getItems(
-    (item) => Boolean(item.metadata?.[BAR_KEY] || item.metadata?.[BAR_BG_KEY] || item.metadata?.[BAR_TEXT_KEY])
-  );
+  const localBars = await OBR.scene.local.getItems((item) => PARTS.includes(item.metadata?.[BAR_KEY]));
 
-  const validParentIds = new Set(sheetTokens.filter((t) => canSeeBar(sheetFromItem(t))).map((t) => t.id));
   const keep = new Set();
-
-  // Update or recreate bars for every visible sheet token
   const toAdd = [];
+  const toDelete = [];
+
   for (const token of sheetTokens) {
     const sheet = sheetFromItem(token);
     if (!canSeeBar(sheet)) continue;
+    const bounds = await tokenBounds(token.id);
+    if (!bounds) continue;
     keep.add(token.id);
 
     const bars = localBars.filter((b) => b.attachedTo === token.id);
-    const hasAll = bars.length >= 3;
-    const bounds = await OBR.scene.items.getItemBounds([token.id]).then((b) => b[0]).catch(() => null);
-    if (!bounds) continue;
-
-    if (!hasAll) {
-      // Remove any partial bars then add fresh ones
-      if (bars.length) {
-        await OBR.scene.local.deleteItems(bars.map((b) => b.id)).catch(() => {});
-      }
+    if (bars.length !== PARTS.length) {
+      // Remove any partial/legacy set, then add a fresh one
+      toDelete.push(...bars.map((b) => b.id));
       toAdd.push(...buildBarItems(token, sheet, bounds));
-    } else {
-      // Update in place
-      const g = barGeometry(bounds);
-      const pct = Math.max(0, Math.min(1, sheet.hp / sheet.maxHp));
-      const fillWidth = Math.max(0.01, g.width * pct);
-      const ids = bars.map((b) => b.id);
-      await OBR.scene.local
-        .updateItems(
-          (item) => ids.includes(item.id),
-          (drafts) => {
-            for (const d of drafts) {
-              d.visible = token.visible;
-              if (d.metadata[BAR_BG_KEY]) {
-                d.width = g.width;
-                d.height = g.height;
-                d.position = { x: g.x, y: g.y };
-              } else if (d.metadata[BAR_KEY]) {
-                d.width = fillWidth;
-                d.height = g.height - 4;
-                d.position = { x: g.x - g.width / 2 + fillWidth / 2, y: g.y };
-                d.style.fillColor = hpColor(pct);
-              } else if (d.metadata[BAR_TEXT_KEY]) {
-                d.text.plainText = sheet.hp <= 0 ? `${sheet.name} — DOWN` : `${sheet.hp}/${sheet.maxHp}`;
-                d.position = { x: g.x, y: g.y + g.height / 2 + 4 };
-                d.text.style.fontSize = g.fontSize;
-                d.visible = token.visible && pct <= 0.99; // hide full-hp text to reduce clutter
-              }
-            }
-          },
-          true
-        )
-        .catch(() => {});
+      continue;
     }
+    const g = barGeometry(bounds);
+    const ids = bars.map((b) => b.id);
+    await OBR.scene.local
+      .updateItems(
+        (item) => ids.includes(item.id),
+        (drafts) => updateDrafts(drafts, token, sheet, g)
+      )
+      .catch(() => {});
   }
 
-  // Delete bars whose token lost its sheet (or should be hidden for this client)
-  const stale = localBars.filter((b) => !validParentIds.has(b.attachedTo)).map((b) => b.id);
-  const additions = toAdd;
+  // Delete bars whose token lost its sheet, vanished, or is hidden for this client
+  for (const b of localBars) {
+    if (!keep.has(b.attachedTo) && !toDelete.includes(b.id)) toDelete.push(b.id);
+  }
 
-  const ops = [];
-  if (stale.length) ops.push(OBR.scene.local.deleteItems(stale).catch(() => {}));
-  if (additions.length) ops.push(OBR.scene.local.addItems(additions).catch(() => {}));
-  await Promise.allSettled(ops);
+  if (toDelete.length) await OBR.scene.local.deleteItems(toDelete).catch(() => {});
+  if (toAdd.length) await OBR.scene.local.addItems(toAdd).catch(() => {});
 }
 
 /** Full resync (role change, scene load, panel request) */
@@ -244,9 +355,7 @@ export function fullBarSync() {
 async function doFullBarSync() {
   if (!(await OBR.scene.isReady())) return;
   try {
-    const localBars = await OBR.scene.local.getItems(
-      (item) => Boolean(item.metadata?.[BAR_KEY] || item.metadata?.[BAR_BG_KEY] || item.metadata?.[BAR_TEXT_KEY])
-    );
+    const localBars = await OBR.scene.local.getItems((item) => PARTS.includes(item.metadata?.[BAR_KEY]));
     if (localBars.length) {
       await OBR.scene.local.deleteItems(localBars.map((b) => b.id));
     }

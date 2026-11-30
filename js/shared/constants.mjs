@@ -15,10 +15,47 @@ export const CHANNEL = `${ID}/events`;
 /** Scene metadata key for shared (table-wide) settings */
 export const SETTINGS_KEY = `${ID}/settings`;
 
+/** Item metadata key: initiative entry for a token ({ initiative, tiebreak }) */
+export const INITIATIVE_KEY = `${ID}/initiative`;
+
+/** Scene metadata key: the turn pointer ({ active, round, currentId }) */
+export const TURN_KEY = `${ID}/turn`;
+
+/** Player metadata key for personal preferences (camera follow, turn toasts) */
+export const PREFS_KEY = `${ID}/prefs`;
+
+/** Popover id used for the statblock editor */
+export const STATBLOCK_POPOVER_ID = `${ID}/popover/statblock`;
+
 /** Default shared settings */
 export const DEFAULT_SETTINGS = {
   autoApplyDamage: true,
 };
+
+/** Default personal preferences */
+export const DEFAULT_PREFS = {
+  followTurns: true,
+  turnToasts: true,
+};
+
+/** 5e conditions (plus Concentrating, which tables track the same way) */
+export const CONDITIONS = [
+  "Blinded",
+  "Charmed",
+  "Deafened",
+  "Frightened",
+  "Grappled",
+  "Incapacitated",
+  "Invisible",
+  "Paralyzed",
+  "Petrified",
+  "Poisoned",
+  "Prone",
+  "Restrained",
+  "Stunned",
+  "Unconscious",
+  "Concentrating",
+];
 
 /** The six D&D abilities in display order */
 export const ABILITIES = ["str", "dex", "con", "int", "wis", "cha"];
