@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Arcane Arena</title>
+    <link rel="icon" type="image/svg+xml" href="./icons/action.svg" />
+    <link rel="stylesheet" href="./css/panel.css" />
+  </head>
+  <body>
+    <header id="app-header">
+      <div class="brand">ARCANE ARENA<span class="brand-sub">5e Combat</span></div>
+      <div id="conn-badge" class="conn-badge">…</div>
+    </header>
+
+    <section id="char-card">
+      <div id="char-empty" class="char-empty">
+        No active character. Select a token with a sheet on the map — or attach one in the
+        <b>Sheet</b> tab.
+      </div>
+      <div id="char-main" class="char-main hidden">
+        <div class="char-top">
+          <div id="char-name" class="char-name">—</div>
+          <div class="char-chips">
+            <span id="chip-ac" class="chip chip-ac">AC —</span>
+            <span id="chip-hp" class="chip chip-hp">HP —</span>
+            <span id="chip-init" class="chip">INIT —</span>
+          </div>
+        </div>
+        <div class="hpbar"><div id="hpbar-fill" class="hpbar-fill"></div></div>
+        <div id="char-sub" class="char-sub"></div>
+      </div>
+    </section>
+
+    <nav id="tabs">
+      <button data-tab="combat" class="tab-btn active">Combat</button>
+      <button data-tab="sheet" class="tab-btn">Sheet</button>
+      <button data-tab="library" class="tab-btn">Library</button>
+      <button data-tab="settings" class="tab-btn">Setup</button>
+    </nav>
+
+    <main>
+      <!-- ============ COMBAT ============ -->
+      <section id="tab-combat" class="tab active">
+        <div class="seg" id="roll-mode">
+          <button data-mode="normal" class="active">Normal</button>
+          <button data-mode="advantage">Advantage</button>
+          <button data-mode="disadvantage">Disadvantage</button>
+        </div>
+
+        <div id="targeting" class="banner banner-target hidden">
+          <div id="targeting-text">Pick a target: click a token on the map</div>
+          <button id="cancel-targeting" class="btn-small">Cancel</button>
+        </div>
+
+        <div id="ac-prompt" class="banner banner-ac hidden">
+          <div class="ac-row">
+            <span id="ac-prompt-label">Target AC</span>
+            <input id="ac-input" type="number" min="1" max="40" value="13" />
+            <button id="ac-confirm" class="btn-small btn-primary">Roll</button>
+          </div>
+        </div>
+
+        <div id="attacks-list" class="attacks-list"></div>
+
+        <h3 class="section-title">Combat Log</h3>
+        <div id="log" class="log"></div>
+      </section>
+
+      <!-- ============ SHEET ============ -->
+      <section id="tab-sheet" class="tab">
+        <div id="sheet-editor" class="hidden">
+          <div class="grid2">
+            <label>Name<input id="f-name" type="text" maxlength="48" /></label>
+            <label>Type
+              <select id="f-sheetType">
+                <option value="pc">PC</option>
+                <option value="npc">NPC / Monster</option>
+              </select>
+            </label>
+            <label>Max HP<input id="f-maxHp" type="number" min="1" /></label>
+            <label>Current HP<input id="f-hp" type="number" min="0" /></label>
+            <label>Temp HP<input id="f-tempHp" type="number" min="0" /></label>
+            <label>AC<input id="f-ac" type="number" min="0" max="40" /></label>
+            <label>Speed (ft)<input id="f-speed" type="number" min="0" /></label>
+            <label>Initiative bonus<input id="f-initiativeBonus" type="number" /></label>
+          </div>
+          <h4 class="section-title">Ability Scores</h4>
+          <div class="grid3" id="ability-grid">
+            <label>STR<input id="f-str" type="number" /></label>
+            <label>DEX<input id="f-dex" type="number" /></label>
+            <label>CON<input id="f-con" type="number" /></label>
+            <label>INT<input id="f-int" type="number" /></label>
+            <label>WIS<input id="f-wis" type="number" /></label>
+            <label>CHA<input id="f-cha" type="number" /></label>
+          </div>
+          <details class="details">
+            <summary>Save bonuses (blank = ability modifier)</summary>
+            <div class="grid3" id="saves-grid">
+              <label>STR<input id="f-save-str" type="number" /></label>
+              <label>DEX<input id="f-save-dex" type="number" /></label>
+              <label>CON<input id="f-save-con" type="number" /></label>
+              <label>INT<input id="f-save-int" type="number" /></label>
+              <label>WIS<input id="f-save-wis" type="number" /></label>
+              <label>CHA<input id="f-save-cha" type="number" /></label>
+            </div>
+          </details>
+          <div class="checks">
+            <label class="check"><input id="f-showHpBar" type="checkbox" checked /> Show HP bar to me</label>
+            <label class="check"><input id="f-playersSeeHpBar" type="checkbox" checked /> Players can see HP bar</label>
+          </div>
+          <div class="row-btns">
+            <button id="save-sheet" class="btn btn-primary">Save Sheet</button>
+            <button id="delete-sheet" class="btn btn-danger">Remove Sheet</button>
+          </div>
+        </div>
+        <div id="sheet-no-token" class="char-empty">Select a token on the map to attach or edit a character sheet.</div>
+
+        <h3 class="section-title">Import / Export (JSON)</h3>
+        <p class="hint">
+          Paste a character JSON below (generated by hand, by an AI assistant or exported from
+          another token), then press Import to attach it to the selected token.
+        </p>
+        <textarea id="io-text" rows="8" spellcheck="false" placeholder='{"name": "Thorin", "maxHp": 44, "ac": 18, ...}'></textarea>
+        <div class="row-btns">
+          <button id="io-import" class="btn btn-primary">Import to selected token</button>
+          <button id="io-export" class="btn">Export active</button>
+          <button id="io-download" class="btn">Download .json</button>
+          <button id="io-copy" class="btn">Copy</button>
+        </div>
+        <label class="file-label">
+          Load file…
+          <input id="io-file" type="file" accept=".json,application/json" />
+        </label>
+        <div id="io-status" class="io-status"></div>
+
+        <details class="details">
+          <summary>Ask an AI to build the character for you</summary>
+          <p class="hint">
+            Copy this prompt into any AI chat, fill in the two brackets, then paste the JSON it
+            returns into the box above.
+          </p>
+          <div class="row-btns">
+            <button id="copy-prompt" class="btn">Copy AI prompt</button>
+            <a class="btn btn-link" href="./docs/character-format.md" target="_blank" rel="noreferrer">Format docs</a>
+          </div>
+          <pre id="llm-prompt" class="prompt-text"></pre>
+        </details>
+      </section>
+
+      <!-- ============ LIBRARY ============ -->
+      <section id="tab-library" class="tab">
+        <h3 class="section-title">Attacks of <span id="lib-char-name">—</span></h3>
+        <div id="manage-attacks" class="manage-attacks"></div>
+
+        <h3 class="section-title">Preset Attacks</h3>
+        <p class="hint">Add standard 5e attacks to the active character. You can tweak numbers afterwards.</p>
+        <div id="preset-list" class="preset-list"></div>
+
+        <h3 class="section-title">Custom Attack</h3>
+        <div class="grid2">
+          <label>Name<input id="c-name" type="text" placeholder="Flame Tongue Slash" /></label>
+          <label>Kind
+            <select id="c-kind">
+              <option value="attack">Attack roll (vs AC)</option>
+              <option value="save">Saving throw</option>
+              <option value="heal">Healing</option>
+            </select>
+          </label>
+          <label class="c-tohit">To-hit bonus<input id="c-toHit" type="number" value="0" /></label>
+          <label class="c-save-ability hidden">Save ability
+            <select id="c-save-ability">
+              <option value="str">STR</option><option value="dex" selected>DEX</option>
+              <option value="con">CON</option><option value="int">INT</option>
+              <option value="wis">WIS</option><option value="cha">CHA</option>
+            </select>
+          </label>
+          <label class="c-save-dc hidden">Save DC<input id="c-save-dc" type="number" value="13" /></label>
+          <label class="c-save-half hidden">Half damage on save
+            <select id="c-save-half"><option value="yes">Yes</option><option value="no">No</option></select>
+          </label>
+          <label>Damage dice<input id="c-damage" type="text" placeholder="2d6+3" /></label>
+          <label>Damage type
+            <select id="c-damageType"></select>
+          </label>
+          <label>Bonus (flat)<input id="c-bonus" type="number" value="0" /></label>
+          <label>Effect
+            <select id="c-fx"></select>
+          </label>
+          <label>Range<input id="c-range" type="text" placeholder="5 ft / 80/320 ft" /></label>
+          <label>Notes<input id="c-notes" type="text" placeholder="Versatile 1d10" /></label>
+        </div>
+        <div class="row-btns">
+          <button id="c-add" class="btn btn-primary">Add attack</button>
+          <button id="c-cancel" class="btn hidden">Cancel edit</button>
+        </div>
+
+        <h3 class="section-title">Quick NPC (GM)</h3>
+        <p class="hint">Attach a ready monster sheet to the selected token. One token — one click.</p>
+        <div id="npc-list" class="preset-list"></div>
+      </section>
+
+      <!-- ============ SETTINGS ============ -->
+      <section id="tab-settings" class="tab">
+        <h3 class="section-title">My Setup</h3>
+        <label class="check"><input id="s-sound" type="checkbox" checked /> Sound effects</label>
+        <label class="slider-row">Volume <input id="s-volume" type="range" min="0" max="100" value="50" /></label>
+        <div class="row-btns"><button id="s-test" class="btn">Test sound</button></div>
+        <label class="check"><input id="s-shake" type="checkbox" checked /> Screen shake on crits</label>
+
+        <h3 class="section-title">Table Settings <span class="gm-tag">(GM)</span></h3>
+        <label class="check"><input id="s-autoapply" type="checkbox" checked /> Auto-apply damage to HP</label>
+        <p class="hint">When off, rolls only show numbers and effects — the GM tracks HP manually.</p>
+        <div class="row-btns"><button id="s-resync" class="btn">Resync HP bars</button></div>
+
+        <h3 class="section-title">Install link</h3>
+        <p class="hint">Use this URL when adding the extension in Owlbear Rodeo (Profile → Add Extension):</p>
+        <input id="install-link" type="text" readonly />
+
+        <p class="hint about">
+          Arcane Arena is an open-source D&D 5e combat addon for Owlbear Rodeo. Dice are rolled
+          locally on your device; only results are shared.
+        </p>
+      </section>
+    </main>
+
+    <script type="module" src="./js/panel.mjs"></script>
+  </body>
+</html>

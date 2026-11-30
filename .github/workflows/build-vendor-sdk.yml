@@ -1,0 +1,49 @@
+name: Build vendored OBR SDK
+
+# Rebuilds js/vendor/obr-sdk.mjs from the official npm package so the
+# extension has no CDN dependency at runtime. Runs when this workflow file
+# changes (e.g. version bumps) or manually from the Actions tab.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/build-vendor-sdk.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Bundle @owlbear-rodeo/sdk with esbuild
+        run: |
+          npm init -y > /dev/null
+          npm install @owlbear-rodeo/sdk@3.1.0 esbuild@0.24.0 --no-audit --no-fund
+          mkdir -p js/vendor
+          npx esbuild node_modules/@owlbear-rodeo/sdk/lib/index.js \
+            --bundle \
+            --minify \
+            --format=esm \
+            --target=es2020 \
+            --outfile=js/vendor/obr-sdk.mjs
+
+      - name: Commit the built SDK if it changed
+        run: |
+          if [ -n "$(git status --porcelain -- js/vendor/obr-sdk.mjs)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add js/vendor/obr-sdk.mjs
+            git commit -m "Build vendored OBR SDK (automated)"
+            git push
+          else
+            echo "js/vendor/obr-sdk.mjs is already up to date."
+          fi

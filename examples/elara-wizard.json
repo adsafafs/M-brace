@@ -1,0 +1,60 @@
+{
+  "name": "Elara Moonwhisper",
+  "sheetType": "pc",
+  "maxHp": 26,
+  "hp": 26,
+  "tempHp": 0,
+  "ac": 14,
+  "speed": 30,
+  "initiativeBonus": 4,
+  "abilities": { "str": 8, "dex": 18, "con": 12, "int": 14, "wis": 12, "cha": 10 },
+  "saves": { "str": null, "dex": 5, "con": 3, "int": 4, "wis": 3, "cha": null },
+  "showHpBar": true,
+  "playersSeeHpBar": true,
+  "attacks": [
+    {
+      "name": "Fire Bolt",
+      "kind": "attack",
+      "toHit": 6,
+      "damage": [{ "dice": "1d10", "bonus": 0, "type": "fire" }],
+      "fx": "fire",
+      "range": "120 ft",
+      "notes": "Cantrip"
+    },
+    {
+      "name": "Fireball",
+      "kind": "save",
+      "save": { "ability": "dex", "dc": 14, "halfOnSuccess": true },
+      "damage": [{ "dice": "8d6", "bonus": 0, "type": "fire" }],
+      "fx": "fire",
+      "range": "150 ft",
+      "notes": "20-ft radius burst"
+    },
+    {
+      "name": "Lightning Bolt",
+      "kind": "save",
+      "save": { "ability": "dex", "dc": 14, "halfOnSuccess": true },
+      "damage": [{ "dice": "6d6", "bonus": 0, "type": "lightning" }],
+      "fx": "lightning",
+      "range": "100 ft line",
+      "notes": ""
+    },
+    {
+      "name": "Magic Missile",
+      "kind": "attack",
+      "autoHit": true,
+      "damage": [{ "dice": "3d4", "bonus": 3, "type": "force" }],
+      "fx": "arcane",
+      "range": "120 ft",
+      "notes": "Auto-hit darts"
+    },
+    {
+      "name": "Healing Word",
+      "kind": "heal",
+      "damage": [{ "dice": "1d4", "bonus": 3, "type": "healing" }],
+      "fx": "heal",
+      "range": "60 ft",
+      "notes": "Bonus action"
+    }
+  ]
+}

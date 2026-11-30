@@ -1,0 +1,34 @@
+{
+  "name": "Goblin Boss",
+  "sheetType": "npc",
+  "maxHp": 21,
+  "hp": 21,
+  "tempHp": 0,
+  "ac": 17,
+  "speed": 30,
+  "initiativeBonus": 3,
+  "abilities": { "str": 10, "dex": 16, "con": 10, "int": 10, "wis": 8, "cha": 10 },
+  "saves": { "str": null, "dex": null, "con": null, "int": null, "wis": null, "cha": null },
+  "showHpBar": true,
+  "playersSeeHpBar": false,
+  "attacks": [
+    {
+      "name": "Scimitar",
+      "kind": "attack",
+      "toHit": 5,
+      "damage": [{ "dice": "1d6", "bonus": 3, "type": "slashing" }],
+      "fx": "slash",
+      "range": "5 ft",
+      "notes": ""
+    },
+    {
+      "name": "Javelin",
+      "kind": "attack",
+      "toHit": 5,
+      "damage": [{ "dice": "1d6", "bonus": 3, "type": "piercing" }],
+      "fx": "pierce",
+      "range": "30/120 ft",
+      "notes": ""
+    }
+  ]
+}

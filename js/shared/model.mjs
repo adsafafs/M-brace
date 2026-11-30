@@ -1,0 +1,329 @@
+/**
+ * Arcane Arena — character sheet model
+ * Schema, normalization (for LLM/JSON imports) and HP math.
+ */
+import { ABILITIES, DAMAGE_TYPE_FX, FX_KINDS, ID } from "./constants.mjs";
+import { parseDice } from "./dice.mjs";
+
+/** Ability modifier from a score (5e formula) */
+export function abilityMod(score) {
+  const s = Number(score);
+  if (!Number.isFinite(s)) return 0;
+  return Math.floor((s - 10) / 2);
+}
+
+/** Create an empty sheet */
+export function defaultSheet(name = "New Character") {
+  const abilities = {};
+  for (const a of ABILITIES) abilities[a] = 10;
+  const saves = {};
+  for (const a of ABILITIES) saves[a] = null; // null = use ability mod
+  return {
+    version: 1,
+    name,
+    sheetType: "pc", // "pc" | "npc"
+    maxHp: 10,
+    hp: 10,
+    tempHp: 0,
+    ac: 12,
+    speed: 30,
+    initiativeBonus: 0,
+    abilities,
+    saves,
+    attacks: [],
+    showHpBar: true,
+    playersSeeHpBar: true,
+  };
+}
+
+/** Coerce an arbitrary value into a finite integer with a fallback */
+function toInt(value, fallback, { min = -99, max = 9999 } = {}) {
+  if (typeof value === "string") {
+    const cleaned = value.replace(/^[+-]/, (m) => (m === "-" ? "-" : "")).trim();
+    const n = parseInt(cleaned, 10);
+    if (Number.isFinite(n)) {
+      return Math.min(max, Math.max(min, n));
+    }
+    return fallback;
+  }
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.trunc(n))) : fallback;
+}
+
+/** Accept STR/Str/str/Strength etc. and return the canonical key */
+function normalizeAbilityKey(key) {
+  const k = String(key).toLowerCase();
+  const direct = k.slice(0, 3);
+  if (ABILITIES.includes(direct)) return direct;
+  const aliases = { strength: "str", dexterity: "dex", constitution: "con", intelligence: "int", wisdom: "wis", charisma: "cha" };
+  return aliases[k] || null;
+}
+
+/** Normalize an abilities or saves object */
+function normalizeAbilityMap(input, { nullMeansAbilityMod = false } = {}) {
+  const out = {};
+  for (const a of ABILITIES) out[a] = nullMeansAbilityMod ? null : 10;
+  if (input && typeof input === "object") {
+    for (const [rawKey, rawValue] of Object.entries(input)) {
+      const key = normalizeAbilityKey(rawKey);
+      if (!key) continue;
+      if (rawValue === null || rawValue === undefined || rawValue === "") {
+        out[key] = nullMeansAbilityMod ? null : 10;
+      } else {
+        const n = typeof rawValue === "number" ? rawValue : parseInt(String(rawValue).replace(/[^-\d]/g, ""), 10);
+        out[key] = Number.isFinite(n) ? n : nullMeansAbilityMod ? null : 10;
+      }
+    }
+  }
+  return out;
+}
+
+/** Look up a value trying several key spellings, case-insensitively */
+function getAny(obj, ...keys) {
+  if (!obj || typeof obj !== "object") return undefined;
+  for (const key of keys) {
+    if (obj[key] !== undefined && obj[key] !== null) return obj[key];
+  }
+  const lower = {};
+  for (const [k, v] of Object.entries(obj)) lower[k.toLowerCase()] = v;
+  for (const key of keys) {
+    const v = lower[key.toLowerCase()];
+    if (v !== undefined && v !== null) return v;
+  }
+  return undefined;
+}
+
+/**
+ * Normalize one damage entry. Accepts:
+ *   "2d6+3", {dice:"2d6", bonus:3, type:"fire"}, {formula:...}, numbers...
+ * The dice part is always reduced to a pure "XdY" string; flat bonuses are
+ * moved into `bonus` so crits double dice only.
+ */
+function normalizeDamageEntry(entry, fallbackType = "slashing") {
+  if (entry === null || entry === undefined) return null;
+  let rawDice = "";
+  let extraBonus = 0;
+  if (typeof entry === "string" || typeof entry === "number") {
+    rawDice = typeof entry === "number" ? String(entry) : entry.trim();
+  } else if (typeof entry === "object") {
+    rawDice = String(entry.dice ?? entry.formula ?? entry.expression ?? entry.damage ?? "").trim();
+    extraBonus = toInt(entry.bonus ?? entry.mod ?? 0, 0, { min: -50, max: 99 });
+  } else {
+    return null;
+  }
+  if (!rawDice && !extraBonus) return null;
+  const parsed = parseDice(rawDice);
+  if (parsed === null && rawDice) return null;
+  const dice = parsed && parsed.count > 0 ? `${parsed.count}d${parsed.sides}` : "";
+  const bonus = (parsed ? parsed.bonus : 0) + extraBonus;
+  const type = normalizeDamageType(
+    (typeof entry === "object" ? entry.type ?? entry.damageType ?? entry.dtype : undefined) ?? fallbackType
+  );
+  return { dice, bonus, type };
+}
+
+const KNOWN_DAMAGE_TYPES = [
+  "slashing", "piercing", "bludgeoning", "fire", "cold", "lightning", "thunder",
+  "poison", "acid", "radiant", "necrotic", "psychic", "force", "healing", "physical",
+];
+
+export function normalizeDamageType(type) {
+  const t = String(type || "").toLowerCase().trim();
+  if (!t) return "slashing";
+  if (KNOWN_DAMAGE_TYPES.includes(t)) return t;
+  const aliases = {
+    slash: "slashing", pierce: "piercing", bludgeon: "bludgeoning", blunt: "bludgeoning",
+    ice: "cold", frost: "cold", elec: "lightning", shock: "lightning", radiance: "radiant",
+    holy: "radiant", shadow: "necrotic", necro: "necrotic", mind: "psychic",
+    heal: "healing", heals: "healing", cure: "healing", magic: "force", arcane: "force",
+  };
+  return aliases[t] || "physical";
+}
+
+function normalizeFx(fx, damageType) {
+  const f = String(fx || "").toLowerCase().trim();
+  if (FX_KINDS.includes(f)) return f;
+  return DAMAGE_TYPE_FX[normalizeDamageType(damageType)] || "slash";
+}
+
+function normalizeSave(save) {
+  if (!save || typeof save !== "object") return null;
+  const ability = normalizeAbilityKey(save.ability ?? save.stat ?? save.save ?? "") || "dex";
+  const dc = toInt(save.dc ?? save.DC ?? save.difficulty, 13, { min: 1, max: 40 });
+  const halfOnSuccess = save.halfOnSuccess ?? save.half ?? save.halfDamage;
+  return { ability, dc, halfOnSuccess: Boolean(halfOnSuccess) };
+}
+
+/**
+ * Normalize a single attack from arbitrary (possibly LLM generated) JSON.
+ * Accepted shape:
+ * {
+ *   name, toHit, kind ("attack"|"save"|"heal"),
+ *   damage: "2d6+3" | [{dice,bonus,type}],
+ *   damageType, fx, range, notes,
+ *   save: {ability, dc, halfOnSuccess}
+ * }
+ */
+export function normalizeAttack(input, index = 0) {
+  if (!input || typeof input !== "object") return null;
+  const name = String(input.name ?? input.attackName ?? input.title ?? `Attack ${index + 1}`).slice(0, 40);
+  let kind = String(input.kind ?? input.type ?? "").toLowerCase();
+  if (kind === "weapon") kind = "attack";
+  if (kind === "spell") kind = input.save ? "save" : "attack";
+  if (!["attack", "save", "heal"].includes(kind)) {
+    kind = input.save && typeof input.save === "object" ? "save" : input.heal === true || input.healing === true ? "heal" : "attack";
+  }
+  if (kind === "heal" && input.save) kind = "save";
+
+  const rawDamage = input.damage ?? input.damageFormula ?? input.dice ?? input.formula;
+  let damage = [];
+  if (Array.isArray(rawDamage)) {
+    damage = rawDamage.map((d) => normalizeDamageEntry(d, kind === "heal" ? "healing" : input.damageType)).filter(Boolean);
+  } else {
+    const entry = normalizeDamageEntry(rawDamage, kind === "heal" ? "healing" : input.damageType);
+    if (entry) damage = [entry];
+  }
+  if (!damage.length && kind === "heal") {
+    damage = [{ dice: "1d8", bonus: 0, type: "healing" }];
+  }
+  if (kind === "heal" && damage.length) {
+    damage = damage.map((d) => ({ ...d, type: "healing" }));
+  }
+
+  const damageType = damage.length ? damage[0].type : "slashing";
+  const save = normalizeSave(input.save);
+  // Auto-hit attacks (e.g. Magic Missile) skip the d20 entirely
+  const autoHit = input.autoHit === true || input.toHit === null;
+  let toHitValue = null;
+  if (!autoHit) {
+    toHitValue = toInt(input.toHit ?? input.attackBonus ?? input.hit ?? input.modifier ?? 0, 0, { min: -20, max: 40 });
+  }
+
+  return {
+    id: String(input.id ?? `atk-${Date.now().toString(36)}-${index}-${Math.floor(Math.random() * 1e6).toString(36)}`).slice(0, 48),
+    name,
+    kind,
+    toHit: kind === "attack" ? toHitValue : 0,
+    damage,
+    save: kind === "save" ? save : null,
+    fx: normalizeFx(input.fx, damageType),
+    range: String(input.range ?? "").slice(0, 24),
+    notes: String(input.notes ?? input.description ?? "").slice(0, 200),
+  };
+}
+
+/** Get a save bonus for a sheet: explicit save override, else ability mod, else 0 */
+export function saveBonus(sheet, abilityKey) {
+  if (!sheet) return 0;
+  const explicit = sheet.saves?.[abilityKey];
+  if (Number.isFinite(explicit)) return explicit;
+  const score = sheet.abilities?.[abilityKey];
+  return Number.isFinite(score) ? abilityMod(score) : 0;
+}
+
+/**
+ * Normalize a full sheet from arbitrary JSON (import / LLM output).
+ * Throws a descriptive Error when the input is unusable.
+ */
+export function normalizeSheet(input) {
+  if (!input || typeof input !== "object") {
+    throw new Error("Sheet JSON must be an object");
+  }
+  // Accept either the raw shape or a wrapped { sheet: {...} } / { character: {...} }
+  const source = input.sheet && typeof input.sheet === "object" ? input.sheet
+    : input.character && typeof input.character === "object" ? input.character
+    : input;
+
+  const name = String(source.name ?? source.characterName ?? "Unnamed").slice(0, 48) || "Unnamed";
+  const sheetType = String(source.sheetType ?? source.type ?? "").toLowerCase() === "npc" ? "npc" : "pc";
+
+  const maxHp = toInt(source.maxHp ?? source.hpMax ?? source.max_hit_points ?? source.hitPoints?.max ?? 10, 10, { min: 1, max: 9999 });
+  const rawHp = toInt(getAny(source, "hp", "currentHp") ?? source.hitPoints?.current ?? maxHp, maxHp, { min: 0, max: 9999 });
+  const tempHp = toInt(getAny(source, "tempHp", "temp"), 0, { min: 0, max: 999 });
+
+  const abilities = normalizeAbilityMap(source.abilities ?? source.abilityScores ?? source.stats ?? source.scores, {});
+  const saves = normalizeAbilityMap(source.saves ?? source.savingThrows ?? source.saveBonuses, { nullMeansAbilityMod: true });
+
+  const rawAttacks = source.attacks ?? source.actions ?? source.attackList ?? [];
+  const attackList = Array.isArray(rawAttacks) ? rawAttacks : [];
+  const attacks = attackList
+    .map((a, i) => normalizeAttack(a, i))
+    .filter(Boolean)
+    .slice(0, 24);
+
+  const sheet = {
+    version: 1,
+    name,
+    sheetType,
+    maxHp,
+    hp: Math.min(rawHp, maxHp),
+    tempHp,
+    ac: toInt(source.ac ?? source.armorClass ?? 12, 12, { min: 0, max: 60 }),
+    speed: toInt(source.speed ?? 30, 30, { min: 0, max: 400 }),
+    initiativeBonus: toInt(source.initiativeBonus ?? source.initiative ?? 0, 0, { min: -10, max: 20 }),
+    abilities,
+    saves,
+    attacks,
+    showHpBar: source.showHpBar !== false && source.hpBar !== false,
+    playersSeeHpBar: sheetType === "pc" ? source.playersSeeHpBar !== false : source.playersSeeHpBar === true,
+  };
+  return sheet;
+}
+
+/** Read a sheet from an item's metadata (or null) */
+export function sheetFromItem(item) {
+  if (!item || !item.metadata) return null;
+  const raw = item.metadata[`${ID}/sheet`];
+  if (!raw || typeof raw !== "object") return null;
+  try {
+    return normalizeSheet(raw);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Apply damage to a sheet (mutates and returns a result summary).
+ * Temporary HP absorbs first, per 5e rules.
+ */
+export function applyDamage(sheet, amount) {
+  const dmg = Math.max(0, Math.trunc(amount));
+  let remaining = dmg;
+  let absorbedByTemp = 0;
+  if (sheet.tempHp > 0) {
+    absorbedByTemp = Math.min(sheet.tempHp, remaining);
+    sheet.tempHp -= absorbedByTemp;
+    remaining -= absorbedByTemp;
+  }
+  const hpBefore = sheet.hp;
+  sheet.hp = Math.max(0, sheet.hp - remaining);
+  const dealt = hpBefore - sheet.hp;
+  return {
+    total: dmg,
+    absorbedByTemp,
+    dealt,
+    hp: sheet.hp,
+    downed: hpBefore > 0 && sheet.hp <= 0,
+  };
+}
+
+/** Heal a sheet (mutates). Returns the amount actually restored. */
+export function applyHealing(sheet, amount) {
+  const heal = Math.max(0, Math.trunc(amount));
+  const before = sheet.hp;
+  sheet.hp = Math.min(sheet.maxHp, sheet.hp + heal);
+  return sheet.hp - before;
+}
+
+/** Add temporary HP (never stacks, takes the higher value, per 5e) */
+export function applyTempHp(sheet, amount) {
+  const temp = Math.max(0, Math.trunc(amount));
+  sheet.tempHp = Math.max(sheet.tempHp, temp);
+  return sheet.tempHp;
+}
+
+/** Short ability summary for the panel header */
+export function sheetSummary(sheet) {
+  if (!sheet) return "";
+  return `AC ${sheet.ac} · HP ${sheet.hp}/${sheet.maxHp}${sheet.tempHp ? ` (+${sheet.tempHp} temp)` : ""}`;
+}

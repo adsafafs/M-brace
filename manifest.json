@@ -1,0 +1,23 @@
+{
+  "name": "Arcane Arena - 5e Combat",
+  "version": "1.0.0",
+  "manifest_version": 1,
+  "author": "adsafafs",
+  "homepage_url": "https://github.com/adsafafs/arcane-arena",
+  "description": "Video-game style D&D 5e combat for Owlbear Rodeo: character sheets, attack buttons, damage popups, impact FX, screen shake and synthesized sounds.",
+  "icon": "./icons/logo.svg",
+  "action": {
+    "title": "Arcane Arena",
+    "icon": "./icons/action.svg",
+    "popover": "./index.html",
+    "width": 400,
+    "height": 640
+  },
+  "background_url": "./background.html",
+  "permissions": [
+    {
+      "name": "autoplay",
+      "reason": "Play combat sound effects from the background page when attacks resolve."
+    }
+  ]
+}
