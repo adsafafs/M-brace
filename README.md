@@ -13,9 +13,13 @@ No build step, no external CDN — the SDK is vendored in `js/vendor/`.
 
 **Statblocks on the token (context menu)**
 
-- Right-click any token → **Edit Statblock** (shortcut `E`) opens a popover
-  editor right there: HP with damage/heal buttons, temp HP, AC, speed,
-  abilities, saves, conditions, attacks and bar visibility
+- Right-click any token → an inline **Hit points** widget (−/+ right in the
+  menu), **Edit Statblock** (shortcut `E`) and **Add to Initiative** (`I`)
+- The statblock popover is the one place a token is edited: a sticky HP strip
+  with damage/heal buttons, AC / HP / temp / initiative at a glance, then
+  **Stats** (speed, abilities, saves, conditions, visibility), **Attacks**
+  (editable rows + a 5e preset library) and **Data** (monster templates, JSON
+  import/export, AI prompt)
 - Players can edit too — if they lack edit rights on a token, the change is
   relayed to the GM's client and applied there
 - Everything autosaves to the token's metadata, so it travels with the scene
@@ -55,12 +59,13 @@ No build step, no external CDN — the SDK is vendored in `js/vendor/`.
 - HP bars drawn under every sheet token — color-coded health, a blue temp-HP
   segment and an AC badge (GM sees all, players see what they're allowed to)
 - Preset attack library (weapons, cantrips, spells, heals, monster attacks)
-- Custom attack builder with all three kinds (attack / save / heal)
-- Quick NPC templates: one click attaches a ready monster (Goblin, Orc,
-  Skeleton, Wolf, Ogre, ...) to a token
+  and ready monster templates (Goblin, Orc, Skeleton, Wolf, Ogre, ...) inside
+  the statblock
 - **JSON import/export** designed for AI workflows: ask any LLM to build your
-  character, paste the JSON, done. A ready-made prompt is built into the panel
-  (Sheet tab → "Ask an AI to build the character for you")
+  character, paste the JSON, done. The ready-made prompt is in the statblock's
+  Data tab
+- The panel itself stays small: **Combat** (your attacks + log), **Turns**
+  (initiative), **Setup**
 
 ## Install
 
@@ -75,10 +80,10 @@ Full walkthrough: [`docs/installation.md`](docs/installation.md).
 
 ## Quick start at the table
 
-1. **GM**: drop a monster token, right-click it → **Add Statblock** (or
-   Library → Quick NPC → "+" on a template, or Sheet → Import a monster JSON).
-2. **Players**: right-click your token → **Add Statblock**, or Sheet tab →
-   import your character JSON (generate one with the built-in AI prompt).
+1. **GM**: drop a monster token, right-click it → **Add Statblock** → Data
+   tab → pick a monster template → Apply.
+2. **Players**: right-click your token → **Add Statblock**, fill it in or
+   Data tab → import your character JSON (generate one with the AI prompt).
 3. Select everyone, right-click → **Add to Initiative**, then Turns tab →
    **Start combat**. The camera slides to whoever is up.
 4. Combat tab: click an attack → click a target on the map. That's it.
@@ -142,10 +147,12 @@ Examples: [`examples/`](examples/).
 manifest.json            Extension manifest (OBR manifest v1)
 index.html               Combat panel (action popover)
 statblock.html           Statblock editor (context-menu popover)
+quickhp.html             Quick HP widget (context-menu embed)
 background.html          Persistent engine page
 js/
   panel.mjs              Panel UI logic + 5e resolution + Turns tab
-  statblock.mjs          Statblock editor logic
+  statblock.mjs          Statblock editor logic (stats / attacks / data)
+  quickhp.mjs            Quick HP widget embedded in the context menu
   background.mjs         Engine: menus, turns, broadcasts, bars, GM fallback
   menus.mjs              Token context menus
   initiative.mjs         Turn order model + ops

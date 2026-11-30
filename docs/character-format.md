@@ -2,11 +2,11 @@
 
 Arcane Arena stores D&D 5e characters as JSON. You can write these by hand,
 export them from a token, or ask an AI assistant to generate them (see
-`docs/llm-prompt.md` or the copy button in the extension's Sheet tab).
+`docs/llm-prompt.md` or the copy button in the statblock's Data tab).
 
-Import: select a token on the map, open the **Sheet** tab, paste the JSON into
-the box and press **Import to selected token**. You can also right-click any
-token → **Edit Statblock** to edit every field in place.
+Import: right-click a token → **Edit Statblock** (or **Add Statblock**) →
+**Data** tab, paste the JSON and press **Import**. Every field can also be
+edited in place in the Stats and Attacks tabs.
 
 ## Full schema
 

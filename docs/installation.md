@@ -30,8 +30,8 @@ permission.
 ## 3. First run (60 seconds)
 
 1. Drop a token on the map, right-click it → **Add Statblock**. Fill in HP and
-   AC (or paste a character JSON in the panel's **Sheet** tab instead — see
-   `docs/character-format.md` or use the AI prompt).
+   AC, pick a monster template (Data tab), or paste a character JSON there —
+   see `docs/character-format.md` or use the AI prompt.
 2. Select the tokens that will fight, right-click → **Add to Initiative**.
 3. Open Arcane Arena → **Turns** tab → **Start combat**. The camera slides to
    whoever is up; press **Next turn** to advance.

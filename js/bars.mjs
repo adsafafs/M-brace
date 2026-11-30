@@ -37,40 +37,53 @@ function hpColor(pct) {
 
 const TEMP_COLOR = "#4fc3f7";
 
-/** Compute bar geometry for a token from its world bounds */
+/**
+ * Compute bar geometry for a token from its world bounds.
+ * The bar hugs the bottom edge of the token; the HP number sits inside the
+ * bar; the AC badge sits just left of the bar, vertically centred on it.
+ */
 function barGeometry(bounds) {
-  const width = Math.max(64, Math.round(bounds.width * 0.9));
-  const height = Math.max(10, Math.min(18, Math.round(bounds.width * 0.09)));
-  const badge = Math.round(height * 1.7);
+  const width = Math.max(64, Math.round(bounds.width * 0.86));
+  const height = Math.max(12, Math.min(22, Math.round(bounds.width * 0.11)));
+  const badge = Math.round(height * 1.55);
   return {
     width,
     height,
     badge,
-    x: bounds.center.x,
-    y: bounds.max.y + height / 2 + 8,
-    fontSize: Math.max(12, Math.round(Math.min(22, bounds.width * 0.12))),
-    badgeFont: Math.max(10, Math.round(badge * 0.62)),
+    x: bounds.center.x + badge * 0.25, // nudge right so bar + badge stay centred under the token
+    y: bounds.max.y + height / 2 + 3,
+    fontSize: Math.max(10, Math.round(height * 0.78)),
+    badgeFont: Math.max(10, Math.round(badge * 0.6)),
   };
 }
 
-/** Everything that depends on the sheet + geometry, shared by build and update */
+/**
+ * Everything that depends on the sheet + geometry, shared by build and update.
+ * Rectangles and text are positioned by their TOP-LEFT corner, circles by
+ * their CENTRE (Owlbear Rodeo / Konva semantics).
+ */
 function layout(sheet, g) {
   const pct = Math.max(0, Math.min(1, sheet.hp / Math.max(1, sheet.maxHp)));
-  const fillWidth = Math.max(0.01, (g.width - 4) * pct);
+  const inner = g.width - 4;
+  const fillWidth = Math.max(0.01, inner * pct);
   const tempPct = Math.max(0, Math.min(1 - pct, (sheet.tempHp || 0) / Math.max(1, sheet.maxHp)));
-  const tempWidth = Math.max(0.01, (g.width - 4) * tempPct);
-  const left = g.x - g.width / 2 + 2;
+  const tempWidth = Math.max(0.01, inner * tempPct);
+  const barLeft = g.x - g.width / 2;
+  const barTop = g.y - g.height / 2;
+  const innerTop = barTop + 2;
+  const badgeCx = barLeft - g.badge / 2 - 3;
   return {
     pct,
     fillWidth,
     tempWidth,
-    fillX: left + fillWidth / 2,
-    tempX: left + fillWidth + tempWidth / 2,
     tempVisible: tempPct > 0.001,
-    label: sheet.hp <= 0 ? `${sheet.name} — DOWN` : `${sheet.hp}/${sheet.maxHp}${sheet.tempHp ? ` +${sheet.tempHp}` : ""}`,
-    labelY: g.y + g.height / 2 + 3,
-    badgeX: g.x - g.width / 2 - g.badge / 2 - 4,
-    badgeY: g.y,
+    bgPos: { x: barLeft, y: barTop },
+    fillPos: { x: barLeft + 2, y: innerTop },
+    tempPos: { x: barLeft + 2 + fillWidth, y: innerTop },
+    textPos: { x: barLeft, y: barTop },
+    label: sheet.hp <= 0 ? "DOWN" : `${sheet.hp}/${sheet.maxHp}${sheet.tempHp ? ` +${sheet.tempHp}` : ""}`,
+    badgePos: { x: badgeCx, y: g.y },
+    badgeTextPos: { x: badgeCx - g.badge, y: g.y - g.badge / 2 },
   };
 }
 
@@ -97,7 +110,7 @@ function buildBarItems(token, sheet, bounds) {
       .shapeType("RECTANGLE")
       .width(g.width)
       .height(g.height)
-      .position({ x: g.x, y: g.y })
+      .position(l.bgPos)
       .fillColor("#000000")
       .fillOpacity(0.7)
       .strokeColor("#000000")
@@ -114,7 +127,7 @@ function buildBarItems(token, sheet, bounds) {
       .shapeType("RECTANGLE")
       .width(l.fillWidth)
       .height(g.height - 4)
-      .position({ x: l.fillX, y: g.y })
+      .position(l.fillPos)
       .fillColor(hpColor(l.pct))
       .fillOpacity(1)
       .strokeOpacity(0)
@@ -130,7 +143,7 @@ function buildBarItems(token, sheet, bounds) {
       .shapeType("RECTANGLE")
       .width(l.tempWidth)
       .height(g.height - 4)
-      .position({ x: l.tempX, y: g.y })
+      .position(l.tempPos)
       .fillColor(TEMP_COLOR)
       .fillOpacity(0.95)
       .strokeOpacity(0)
@@ -147,19 +160,19 @@ function buildBarItems(token, sheet, bounds) {
       .id(barId("text"))
       .textType("PLAIN")
       .plainText(l.label)
-      .width(240)
-      .height("AUTO")
+      .width(g.width)
+      .height(g.height)
       .fontSize(g.fontSize)
-      .fontWeight(700)
+      .fontWeight(800)
       .fontFamily("Arial, Helvetica, sans-serif")
       .textAlign("CENTER")
-      .textAlignVertical("TOP")
+      .textAlignVertical("MIDDLE")
       .fillColor("#ffffff")
       .fillOpacity(1)
       .strokeColor("#000000")
-      .strokeOpacity(0.8)
+      .strokeOpacity(0.85)
       .strokeWidth(1)
-      .position({ x: g.x, y: l.labelY }),
+      .position(l.textPos),
     token,
     "text",
     503
@@ -171,7 +184,7 @@ function buildBarItems(token, sheet, bounds) {
       .shapeType("CIRCLE")
       .width(g.badge)
       .height(g.badge)
-      .position({ x: l.badgeX, y: l.badgeY })
+      .position(l.badgePos)
       .fillColor("#1e2a44")
       .fillOpacity(0.95)
       .strokeColor("#90caf9")
@@ -198,7 +211,7 @@ function buildBarItems(token, sheet, bounds) {
       .fillOpacity(1)
       .strokeOpacity(0)
       .strokeWidth(0)
-      .position({ x: l.badgeX, y: l.badgeY }),
+      .position(l.badgeTextPos),
     token,
     "actext",
     505
@@ -216,36 +229,38 @@ function updateDrafts(drafts, token, sheet, g) {
       case "bg":
         d.width = g.width;
         d.height = g.height;
-        d.position = { x: g.x, y: g.y };
+        d.position = l.bgPos;
         break;
       case "fill":
         d.width = l.fillWidth;
         d.height = g.height - 4;
-        d.position = { x: l.fillX, y: g.y };
+        d.position = l.fillPos;
         d.style.fillColor = hpColor(l.pct);
         break;
       case "temp":
         d.width = l.tempWidth;
         d.height = g.height - 4;
-        d.position = { x: l.tempX, y: g.y };
+        d.position = l.tempPos;
         d.visible = token.visible && l.tempVisible;
         break;
       case "text":
         d.text.plainText = l.label;
         d.text.style.fontSize = g.fontSize;
-        d.position = { x: g.x, y: l.labelY };
+        d.width = g.width;
+        d.height = g.height;
+        d.position = l.textPos;
         break;
       case "ac":
         d.width = g.badge;
         d.height = g.badge;
-        d.position = { x: l.badgeX, y: l.badgeY };
+        d.position = l.badgePos;
         break;
       case "actext":
         d.text.plainText = String(sheet.ac);
         d.text.style.fontSize = g.badgeFont;
         d.width = g.badge * 2;
         d.height = g.badge;
-        d.position = { x: l.badgeX, y: l.badgeY };
+        d.position = l.badgeTextPos;
         break;
       default:
         break;
