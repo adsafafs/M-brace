@@ -1,6 +1,7 @@
 /**
  * Arcane Arena — combat panel (action popover UI)
- * Player-facing UI: attacks, targeting, sheets, library, import/export, settings.
+ * Player-facing UI: your attacks + targeting, the turn order, and setup.
+ * Editing a token's statblock lives on the token (right-click → Edit Statblock).
  */
 import OBR, { isImage } from "./vendor/obr-sdk.mjs";
 import {
@@ -16,17 +17,7 @@ import {
   INITIATIVE_KEY,
 } from "./shared/constants.mjs";
 import { rollD20, rollDamage, formatMod, parseDice, formatDice } from "./shared/dice.mjs";
-import {
-  defaultSheet,
-  normalizeSheet,
-  sheetFromItem,
-  applyDamage,
-  applyHealing,
-  saveBonus,
-  normalizeAttack,
-  healthWord,
-} from "./shared/model.mjs";
-import { PRESET_ATTACKS, PRESET_NPCS } from "./shared/presets.mjs";
+import { normalizeSheet, sheetFromItem, applyDamage, applyHealing, saveBonus, healthWord } from "./shared/model.mjs";
 import {
   readTurn,
   buildOrder,
@@ -38,7 +29,6 @@ import {
   canControlTurn,
 } from "./initiative.mjs";
 import { openStatblock } from "./menus.mjs";
-import { writeSheet } from "./store.mjs";
 import { focusToken } from "./turns.mjs";
 
 /* ------------------------------------------------------------------ state */
@@ -56,7 +46,6 @@ const state = {
   pendingAttack: null,
   pendingTarget: null, // for the AC prompt
   log: [],
-  editIndex: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -77,30 +66,11 @@ const el = {
   acPrompt: $("ac-prompt"),
   acInput: $("ac-input"),
   acLabel: $("ac-prompt-label"),
-  manage: $("manage-attacks"),
-  libCharName: $("lib-char-name"),
-  presets: $("preset-list"),
-  npcs: $("npc-list"),
-  ioText: $("io-text"),
-  ioStatus: $("io-status"),
-  sheetEditor: $("sheet-editor"),
-  sheetNoToken: $("sheet-no-token"),
   installLink: $("install-link"),
   turnRound: $("turn-round"),
   turnWho: $("turn-who"),
   turnList: $("turn-list"),
 };
-
-/* ------------------------------------------------------------------ utils */
-function setIoStatus(message, ok = true) {
-  el.ioStatus.textContent = message;
-  el.ioStatus.className = `io-status ${ok ? "ok" : "err"}`;
-  if (message) {
-    setTimeout(() => {
-      if (el.ioStatus.textContent === message) el.ioStatus.textContent = "";
-    }, 6000);
-  }
-}
 
 function addLog(text, kind = "info") {
   state.log.unshift({ text, kind });
@@ -137,7 +107,6 @@ function renderCharCard() {
     el.charEmpty.classList.add("hidden");
     el.charMain.classList.add("hidden");
     el.charEmpty.classList.remove("hidden");
-    el.libCharName.textContent = "—";
     return;
   }
   el.charEmpty.classList.add("hidden");
@@ -153,7 +122,6 @@ function renderCharCard() {
   const saveBits = ABILITIES.map((a) => `${a.toUpperCase()} ${sheet.abilities[a]}`).join("  ");
   const conds = sheet.conditions?.length ? `  ·  ${sheet.conditions.join(", ")}` : "";
   el.charSub.textContent = `${sheet.sheetType === "npc" ? "NPC" : "PC"}  ·  ${saveBits}${conds}`;
-  el.libCharName.textContent = sheet.name;
 }
 
 /* ------------------------------------------------------------- attacks UI */
@@ -177,8 +145,8 @@ function renderAttacks() {
     const empty = document.createElement("div");
     empty.className = "char-empty";
     empty.textContent = sheet
-      ? "No attacks yet — add some in the Library tab."
-      : "Select a character token to see its attacks.";
+      ? "No attacks yet — press Edit ✎ (or right-click the token) to add some."
+      : "Select your token on the map to see its attacks.";
     el.attacks.appendChild(empty);
     return;
   }
@@ -214,46 +182,6 @@ function renderAttacks() {
     btn.addEventListener("click", () => beginTargeting(attack));
     el.attacks.appendChild(btn);
   }
-}
-
-/* ---------------------------------------------------------- manage attacks */
-function renderManage() {
-  el.manage.innerHTML = "";
-  const sheet = state.activeSheet;
-  if (!sheet || !sheet.attacks.length) {
-    const empty = document.createElement("div");
-    empty.className = "char-empty";
-    empty.textContent = "Nothing to manage yet.";
-    el.manage.appendChild(empty);
-    return;
-  }
-  sheet.attacks.forEach((attack, index) => {
-    const row = document.createElement("div");
-    row.className = "manage-row";
-    const info = document.createElement("span");
-    info.className = "attack-info";
-    const name = document.createElement("span");
-    name.className = "attack-name";
-    name.textContent = attack.name;
-    const sub = document.createElement("span");
-    sub.className = "attack-sub";
-    sub.textContent = attackSubtitle(attack);
-    info.append(name, sub);
-    const edit = document.createElement("button");
-    edit.className = "btn-small";
-    edit.textContent = "Edit";
-    edit.addEventListener("click", () => loadAttackIntoBuilder(index));
-    const del = document.createElement("button");
-    del.className = "btn-small btn-danger";
-    del.textContent = "Del";
-    del.addEventListener("click", async () => {
-      sheet.attacks.splice(index, 1);
-      await persistSheet(sheet);
-      addLog(`Removed attack "${attack.name}".`, "info");
-    });
-    row.append(info, edit, del);
-    el.manage.appendChild(row);
-  });
 }
 
 /* -------------------------------------------------------------- turns UI */
@@ -400,72 +328,6 @@ function wireTurns() {
     await removeFromInitiative(state.order.map((c) => c.id));
     addLog("Turn order cleared.", "info");
   });
-}
-
-/* ------------------------------------------------------------ library UI */
-function renderLibrary() {
-  // Presets
-  el.presets.innerHTML = "";
-  for (const preset of PRESET_ATTACKS) {
-    const item = document.createElement("div");
-    item.className = "preset-item";
-    const label = document.createElement("div");
-    const name = document.createElement("div");
-    name.className = "preset-name";
-    name.textContent = preset.name;
-    const sub = document.createElement("span");
-    sub.className = "preset-sub";
-    sub.textContent = preset.damage + (preset.damageType ? ` ${preset.damageType}` : "");
-    label.append(name, sub);
-    const add = document.createElement("button");
-    add.className = "btn-small";
-    add.textContent = "+";
-    add.title = "Add to active character";
-    add.addEventListener("click", async () => {
-      const sheet = state.activeSheet;
-      if (!sheet) {
-        setIoStatus("Select a character token first.", false);
-        return;
-      }
-      sheet.attacks.push(normalizeAttack(preset, sheet.attacks.length));
-      await persistSheet(sheet);
-      addLog(`Added "${preset.name}" to ${sheet.name}.`, "info");
-    });
-    item.append(label, add);
-    el.presets.appendChild(item);
-  }
-
-  // NPC templates
-  el.npcs.innerHTML = "";
-  for (const npc of PRESET_NPCS) {
-    const item = document.createElement("div");
-    item.className = "preset-item";
-    const label = document.createElement("div");
-    const name = document.createElement("div");
-    name.className = "preset-name";
-    name.textContent = npc.name;
-    const sub = document.createElement("span");
-    sub.className = "preset-sub";
-    sub.textContent = `HP ${npc.maxHp} · AC ${npc.ac}`;
-    label.append(name, sub);
-    const add = document.createElement("button");
-    add.className = "btn-small";
-    add.textContent = "+";
-    add.title = "Attach this NPC sheet to the selected token";
-    add.addEventListener("click", async () => {
-      const target = await selectedImageItem();
-      if (!target) {
-        setIoStatus("Select a token on the map first.", false);
-        return;
-      }
-      const sheet = normalizeSheet({ ...npc, sheetType: "npc" });
-      await attachSheetTo(target.id, sheet);
-      setActiveToken(target.id, sheet);
-      addLog(`Attached "${sheet.name}" NPC sheet to the selected token.`, "info");
-    });
-    item.append(label, add);
-    el.npcs.appendChild(item);
-  }
 }
 
 /* ------------------------------------------------------------- targeting */
@@ -702,30 +564,12 @@ async function resolveAttack(attack, targetItem, acOverride = null) {
   if (downed) addLog(`${targetName} is DOWNED!`, "crit");
 }
 
-/* --------------------------------------------------------- sheet persist */
-async function attachSheetTo(tokenId, sheet) {
-  const result = await writeSheet(tokenId, sheet);
-  if (result === "fallback") addLog("Sheet sent to the GM to apply (you lack edit permission on that token).", "info");
-  else if (result === "none") addLog("Could not write the sheet to that token.", "info");
-}
-
-async function persistSheet(sheet) {
-  if (!state.activeTokenId) return;
-  await attachSheetTo(state.activeTokenId, sheet);
-  state.activeSheet = sheet;
-  renderCharCard();
-  renderAttacks();
-  renderManage();
-}
-
 /* ---------------------------------------------------------- active token */
 function setActiveToken(tokenId, sheet) {
   state.activeTokenId = tokenId;
   state.activeSheet = sheet;
   renderCharCard();
   renderAttacks();
-  renderManage();
-  populateSheetForm();
 }
 
 async function selectedImageItem() {
@@ -750,236 +594,10 @@ async function handleSelectionChange() {
       setActiveToken(item.id, sheet);
       return;
     }
-    // Selected a sheetless token: keep current active, hint at Sheet tab
-    if (state.role === "GM") {
-      addLog(`Token "${item.name || "unnamed"}" has no sheet — attach one in the Sheet or Library tab.`, "info");
-    }
+    // Selected a sheetless token: keep current active, hint at the context menu
+    addLog(`"${item.name || "Token"}" has no statblock — right-click it → Add Statblock.`, "info");
   }
 }
-
-/* ------------------------------------------------------------- sheet form */
-function populateSheetForm() {
-  const sheet = state.activeSheet;
-  const has = Boolean(state.activeTokenId);
-  el.sheetEditor.classList.toggle("hidden", !has);
-  el.sheetNoToken.classList.toggle("hidden", has);
-  if (!sheet || !has) return;
-  $("f-name").value = sheet.name;
-  $("f-sheetType").value = sheet.sheetType;
-  $("f-maxHp").value = sheet.maxHp;
-  $("f-hp").value = sheet.hp;
-  $("f-tempHp").value = sheet.tempHp;
-  $("f-ac").value = sheet.ac;
-  $("f-speed").value = sheet.speed;
-  $("f-initiativeBonus").value = sheet.initiativeBonus;
-  for (const a of ABILITIES) $(`f-${a}`).value = sheet.abilities[a];
-  for (const a of ABILITIES) $(`f-save-${a}`).value = sheet.saves[a] ?? "";
-  $("f-showHpBar").checked = sheet.showHpBar !== false;
-  $("f-playersSeeHpBar").checked = sheet.playersSeeHpBar !== false;
-}
-
-function readSheetForm() {
-  const sheet = state.activeSheet ? { ...state.activeSheet } : defaultSheet();
-  sheet.name = $("f-name").value.trim() || "Unnamed";
-  sheet.sheetType = $("f-sheetType").value === "npc" ? "npc" : "pc";
-  sheet.maxHp = Math.max(1, parseInt($("f-maxHp").value, 10) || 1);
-  sheet.hp = Math.max(0, Math.min(sheet.maxHp, parseInt($("f-hp").value, 10) || 0));
-  sheet.tempHp = Math.max(0, parseInt($("f-tempHp").value, 10) || 0);
-  sheet.ac = parseInt($("f-ac").value, 10) || 10;
-  sheet.speed = parseInt($("f-speed").value, 10) || 30;
-  sheet.initiativeBonus = parseInt($("f-initiativeBonus").value, 10) || 0;
-  for (const a of ABILITIES) sheet.abilities[a] = parseInt($(`f-${a}`).value, 10) || 10;
-  for (const a of ABILITIES) {
-    const v = $(`f-save-${a}`).value;
-    sheet.saves[a] = v === "" ? null : parseInt(v, 10) || 0;
-  }
-  sheet.showHpBar = $("f-showHpBar").checked;
-  sheet.playersSeeHpBar = $("f-playersSeeHpBar").checked;
-  return sheet;
-}
-
-/* ------------------------------------------------------- attack builder */
-function loadAttackIntoBuilder(index) {
-  const sheet = state.activeSheet;
-  if (!sheet) return;
-  const attack = sheet.attacks[index];
-  if (!attack) return;
-  state.editIndex = index;
-  $("c-name").value = attack.name;
-  $("c-kind").value = attack.kind;
-  $("c-toHit").value = attack.toHit ?? 0;
-  if (attack.save) {
-    $("c-save-ability").value = attack.save.ability;
-    $("c-save-dc").value = attack.save.dc;
-    $("c-save-half").value = attack.save.halfOnSuccess ? "yes" : "no";
-  }
-  const first = attack.damage[0];
-  $("c-damage").value = first ? first.dice : "";
-  $("c-bonus").value = first ? first.bonus || 0 : 0;
-  $("c-damageType").value = attack.kind === "heal" ? "healing" : first ? first.type : "slashing";
-  $("c-range").value = attack.range || "";
-  $("c-notes").value = attack.notes || "";
-  updateBuilderVisibility();
-  $("c-add").textContent = "Save attack";
-  $("c-cancel").classList.remove("hidden");
-  document.querySelector("#tab-library").scrollIntoView({ behavior: "smooth" });
-}
-
-function updateBuilderVisibility() {
-  const kind = $("c-kind").value;
-  document.querySelector(".c-tohit").classList.toggle("hidden", kind !== "attack");
-  const showSave = kind === "save";
-  document.querySelector(".c-save-ability").classList.toggle("hidden", !showSave);
-  document.querySelector(".c-save-dc").classList.toggle("hidden", !showSave);
-  document.querySelector(".c-save-half").classList.toggle("hidden", !showSave);
-}
-
-function resetBuilder() {
-  state.editIndex = null;
-  ["c-name", "c-damage", "c-range", "c-notes"].forEach((id) => ($(id).value = ""));
-  $("c-toHit").value = "0";
-  $("c-bonus").value = "0";
-  $("c-kind").value = "attack";
-  $("c-damageType").value = "slashing";
-  updateBuilderVisibility();
-  $("c-add").textContent = "Add attack";
-  $("c-cancel").classList.add("hidden");
-}
-
-async function submitBuilder() {
-  const sheet = state.activeSheet;
-  if (!sheet) {
-    setIoStatus("Select a character token first.", false);
-    return;
-  }
-  const kind = $("c-kind").value;
-  const raw = {
-    name: $("c-name").value.trim() || "Custom Attack",
-    kind,
-    toHit: kind === "attack" ? parseInt($("c-toHit").value, 10) || 0 : 0,
-    damage: [
-      {
-        dice: $("c-damage").value.trim() || (kind === "heal" ? "1d8" : "1d6"),
-        bonus: parseInt($("c-bonus").value, 10) || 0,
-        type: kind === "heal" ? "healing" : $("c-damageType").value,
-      },
-    ],
-    range: $("c-range").value.trim(),
-    notes: $("c-notes").value.trim(),
-  };
-  if (kind === "save") {
-    raw.save = {
-      ability: $("c-save-ability").value,
-      dc: parseInt($("c-save-dc").value, 10) || 13,
-      halfOnSuccess: $("c-save-half").value === "yes",
-    };
-  }
-  const attack = normalizeAttack(raw, state.editIndex ?? sheet.attacks.length);
-  if (state.editIndex !== null) {
-    sheet.attacks[state.editIndex] = attack;
-  } else {
-    sheet.attacks.push(attack);
-  }
-  await persistSheet(sheet);
-  addLog(`${state.editIndex !== null ? "Updated" : "Added"} attack "${attack.name}".`, "info");
-  resetBuilder();
-}
-
-/* ----------------------------------------------------------- import/export */
-async function importJson(text) {
-  let data;
-  try {
-    data = JSON.parse(text);
-  } catch (err) {
-    setIoStatus(`Invalid JSON: ${err.message}`, false);
-    return;
-  }
-  let sheet;
-  try {
-    sheet = normalizeSheet(data);
-  } catch (err) {
-    setIoStatus(`Not a valid character: ${err.message}`, false);
-    return;
-  }
-  const target = await selectedImageItem();
-  if (!target) {
-    setIoStatus("Select a token on the map first, then import.", false);
-    return;
-  }
-  await attachSheetTo(target.id, sheet);
-  setActiveToken(target.id, sheet);
-  setIoStatus(`Imported "${sheet.name}" (${sheet.attacks.length} attacks) onto the selected token.`, true);
-  addLog(`Imported character "${sheet.name}".`, "info");
-}
-
-function exportJson() {
-  if (!state.activeSheet) {
-    setIoStatus("No active character to export.", false);
-    return;
-  }
-  const sheet = state.activeSheet;
-  const out = {
-    name: sheet.name,
-    sheetType: sheet.sheetType,
-    maxHp: sheet.maxHp,
-    hp: sheet.hp,
-    tempHp: sheet.tempHp,
-    ac: sheet.ac,
-    speed: sheet.speed,
-    initiativeBonus: sheet.initiativeBonus,
-    abilities: sheet.abilities,
-    saves: sheet.saves,
-    conditions: sheet.conditions || [],
-    showHpBar: sheet.showHpBar,
-    playersSeeHpBar: sheet.playersSeeHpBar,
-    attacks: sheet.attacks.map((a) => ({
-      name: a.name,
-      kind: a.kind,
-      ...(a.toHit !== null && a.kind === "attack" ? { toHit: a.toHit } : {}),
-      ...(a.save ? { save: a.save } : {}),
-      damage: a.damage.map((d) => ({ dice: d.dice, bonus: d.bonus, type: d.type })),
-      range: a.range,
-      notes: a.notes,
-    })),
-  };
-  el.ioText.value = JSON.stringify(out, null, 2);
-  setIoStatus(`Exported "${sheet.name}" — copy or download it.`, true);
-}
-
-/* ------------------------------------------------------------- LLM prompt */
-const LLM_PROMPT = `You are a D&D 5e character builder. Create a character sheet for:
-- Character concept: [describe your character, e.g. "level 3 dwarf fighter with a greataxe"]
-- Attacks to include: [list the attacks/spells you want, or "typical for this build"]
-
-Reply with ONLY a JSON object in exactly this format, no markdown, no commentary:
-{
-  "name": "Character Name",
-  "sheetType": "pc",
-  "maxHp": 0,
-  "hp": 0,
-  "ac": 0,
-  "speed": 30,
-  "initiativeBonus": 0,
-  "abilities": { "str": 10, "dex": 10, "con": 10, "int": 10, "wis": 10, "cha": 10 },
-  "saves": { "str": null, "dex": null, "con": null, "int": null, "wis": null, "cha": null },
-  "attacks": [
-    {
-      "name": "Attack Name",
-      "kind": "attack",
-      "toHit": 0,
-      "damage": [{ "dice": "1d8", "bonus": 0, "type": "slashing" }],
-      "range": "5 ft",
-      "notes": ""
-    }
-  ]
-}
-
-Rules:
-- "kind" is "attack" (roll vs AC), "save" (target rolls a save), or "heal".
-- For "save" attacks add "save": { "ability": "dex", "dc": 13, "halfOnSuccess": true }.
-- Damage "type" is one of: slashing, piercing, bludgeoning, fire, cold, lightning, thunder, poison, acid, radiant, necrotic, psychic, force, healing.
-- "saves" values: use a number for proficient saves, null otherwise.
-- Use official 5e stats for the level/class requested.`;
 
 /* ------------------------------------------------------------------ theme */
 async function applyTheme() {
@@ -1062,83 +680,11 @@ function wireUi() {
     }
   });
 
-  // Sheet form
-  $("open-statblock").addEventListener("click", () => {
+  // Statblock editing lives on the token; the card just links to it
+  $("edit-statblock").addEventListener("click", () => {
     if (!state.activeTokenId) return;
     openStatblock(state.activeTokenId).catch(() => addLog("Could not open the statblock editor.", "info"));
   });
-  $("save-sheet").addEventListener("click", async () => {
-    const sheet = readSheetForm();
-    await persistSheet(sheet);
-    addLog(`Saved sheet for ${sheet.name}.`, "info");
-  });
-  $("delete-sheet").addEventListener("click", async () => {
-    if (!state.activeTokenId) return;
-    try {
-      await OBR.scene.items.updateItems(
-        (i) => i.id === state.activeTokenId,
-        (drafts) => {
-          for (const draft of drafts) {
-            delete draft.metadata[SHEET_KEY];
-          }
-        }
-      );
-    } catch {
-      /* ignore */
-    }
-    addLog("Removed sheet from active token.", "info");
-    state.activeSheet = null;
-    renderCharCard();
-    renderAttacks();
-    renderManage();
-    populateSheetForm();
-  });
-
-  // Import / export
-  $("io-import").addEventListener("click", () => importJson(el.ioText.value));
-  $("io-export").addEventListener("click", exportJson);
-  $("io-download").addEventListener("click", () => {
-    if (!el.ioText.value) exportJson();
-    const blob = new Blob([el.ioText.value], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${(state.activeSheet?.name || "character").replace(/\s+/g, "_")}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-  });
-  $("io-copy").addEventListener("click", async () => {
-    try {
-      await navigator.clipboard.writeText(el.ioText.value);
-      setIoStatus("Copied to clipboard.", true);
-    } catch {
-      setIoStatus("Clipboard blocked — select the text manually.", false);
-    }
-  });
-  $("io-file").addEventListener("change", (event) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      el.ioText.value = String(reader.result);
-      importJson(String(reader.result));
-    };
-    reader.readAsText(file);
-  });
-  $("copy-prompt").addEventListener("click", async () => {
-    try {
-      await navigator.clipboard.writeText(LLM_PROMPT);
-      setIoStatus("AI prompt copied — paste it into any chatbot.", true);
-    } catch {
-      setIoStatus("Clipboard blocked — copy the text below manually.", false);
-    }
-  });
-  $("llm-prompt").textContent = LLM_PROMPT;
-
-  // Library
-  $("c-kind").addEventListener("change", updateBuilderVisibility);
-  $("c-add").addEventListener("click", submitBuilder);
-  $("c-cancel").addEventListener("click", resetBuilder);
 
   // Settings
   $("s-follow").addEventListener("change", savePrefs);
@@ -1155,16 +701,6 @@ function wireUi() {
     await OBR.broadcast.sendMessage(CHANNEL, { type: "resync-bars" });
     addLog("HP bars resynced.", "info");
   });
-
-  // Damage type select
-  const dtSelect = $("c-damageType");
-  for (const [type, color] of Object.entries(DAMAGE_TYPE_COLORS)) {
-    const opt = document.createElement("option");
-    opt.value = type;
-    opt.textContent = type;
-    opt.style.color = color;
-    dtSelect.appendChild(opt);
-  }
 
   // Install link
   el.installLink.value = `${location.origin}/manifest.json`;
@@ -1186,8 +722,6 @@ OBR.onReady(async () => {
   await loadSettings();
   wireUi();
   wireTurns();
-  renderLibrary();
-  resetBuilder();
   try {
     state.turn = readTurn(await OBR.scene.getMetadata());
   } catch {
@@ -1221,17 +755,12 @@ OBR.onReady(async () => {
           state.activeSheet = null;
           renderCharCard();
           renderAttacks();
-          renderManage();
-          populateSheetForm();
           return;
         }
         const sheet = sheetFromItem(item);
-        const hpChanged = sheet && state.activeSheet && sheet.hp !== state.activeSheet.hp;
         state.activeSheet = sheet;
         renderCharCard();
         renderAttacks();
-        renderManage();
-        if (hpChanged) populateSheetForm();
       } catch {
         /* scene switching */
       }

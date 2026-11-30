@@ -19,7 +19,7 @@ export async function openStatblock(tokenId, anchorElementId = null) {
     id: STATBLOCK_POPOVER_ID,
     url,
     width: 380,
-    height: 600,
+    height: 640,
   };
   if (anchorElementId) {
     popover.anchorElementId = anchorElementId;
@@ -37,6 +37,21 @@ const TOKEN_LAYERS = [
 ];
 
 export async function registerContextMenus() {
+  // Inline HP widget — rendered inside the context menu itself
+  await OBR.contextMenu.create({
+    id: `${ID}/menu/quickhp`,
+    icons: [
+      {
+        icon: asset("../icons/action.svg"),
+        label: "Hit points",
+        filter: {
+          every: [...TOKEN_LAYERS, { key: ["metadata", SHEET_KEY], value: undefined, operator: "!=" }],
+        },
+      },
+    ],
+    embed: { url: asset("../quickhp.html"), height: 64 },
+  });
+
   await OBR.contextMenu.create({
     id: `${ID}/menu/statblock`,
     shortcut: "E",

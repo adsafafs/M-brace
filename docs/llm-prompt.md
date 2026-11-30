@@ -2,8 +2,9 @@
 
 Copy the prompt below into any AI chat (ChatGPT, Claude, Gemini, GLM, etc.),
 fill in the two bracketed parts, then paste the JSON it returns into the
-extension's **Sheet → Import** box. The same prompt is available from the
-"Ask an AI to build the character for you" section of the extension panel.
+token's statblock (right-click → **Edit Statblock** → **Data** → Import). The
+same prompt is available from the "Ask an AI to build this character" section
+of the statblock's Data tab.
 
 ---
 

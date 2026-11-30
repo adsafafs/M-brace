@@ -13,19 +13,21 @@
       <div id="conn-badge" class="conn-badge">…</div>
     </header>
 
+    <!-- Active character: who you are playing right now -->
     <section id="char-card">
       <div id="char-empty" class="char-empty">
-        No active character. Select a token with a sheet on the map — or attach one in the
-        <b>Sheet</b> tab.
+        <b>Select your token</b> on the map to play it here.<br />
+        No statblock yet? Right-click the token → <b>Add Statblock</b>.
       </div>
       <div id="char-main" class="char-main hidden">
         <div class="char-top">
           <div id="char-name" class="char-name">—</div>
-          <div class="char-chips">
-            <span id="chip-ac" class="chip chip-ac">AC —</span>
-            <span id="chip-hp" class="chip chip-hp">HP —</span>
-            <span id="chip-init" class="chip">INIT —</span>
-          </div>
+          <button id="edit-statblock" class="btn-small" title="Edit this token's statblock (or right-click the token)">Edit ✎</button>
+        </div>
+        <div class="char-chips">
+          <span id="chip-ac" class="chip chip-ac">AC —</span>
+          <span id="chip-hp" class="chip chip-hp">HP —</span>
+          <span id="chip-init" class="chip">INIT —</span>
         </div>
         <div class="hpbar"><div id="hpbar-fill" class="hpbar-fill"></div></div>
         <div id="char-sub" class="char-sub"></div>
@@ -35,8 +37,6 @@
     <nav id="tabs">
       <button data-tab="combat" class="tab-btn active">Combat</button>
       <button data-tab="turns" class="tab-btn">Turns</button>
-      <button data-tab="sheet" class="tab-btn">Sheet</button>
-      <button data-tab="library" class="tab-btn">Library</button>
       <button data-tab="settings" class="tab-btn">Setup</button>
     </nav>
 
@@ -87,146 +87,20 @@
         </div>
         <div id="turn-list" class="turn-list"></div>
         <p class="hint">
-          Right-click any token → <b>Add to Initiative</b> (shortcut <b>I</b>) or <b>Edit Statblock</b> (<b>E</b>).
-          Click a name to focus the camera on it. The camera follows turns automatically — toggle it in Setup.
+          Tip: select everyone, right-click → <b>Add to Initiative</b> (<b>I</b>). Click a name to focus the camera on it.
         </p>
       </section>
 
-      <!-- ============ SHEET ============ -->
-      <section id="tab-sheet" class="tab">
-        <div id="sheet-editor" class="hidden">
-          <div class="row-btns">
-            <button id="open-statblock" class="btn">Open statblock editor ↗</button>
-          </div>
-          <div class="grid2">
-            <label>Name<input id="f-name" type="text" maxlength="48" /></label>
-            <label>Type
-              <select id="f-sheetType">
-                <option value="pc">PC</option>
-                <option value="npc">NPC / Monster</option>
-              </select>
-            </label>
-            <label>Max HP<input id="f-maxHp" type="number" min="1" /></label>
-            <label>Current HP<input id="f-hp" type="number" min="0" /></label>
-            <label>Temp HP<input id="f-tempHp" type="number" min="0" /></label>
-            <label>AC<input id="f-ac" type="number" min="0" max="40" /></label>
-            <label>Speed (ft)<input id="f-speed" type="number" min="0" /></label>
-            <label>Initiative bonus<input id="f-initiativeBonus" type="number" /></label>
-          </div>
-          <h4 class="section-title">Ability Scores</h4>
-          <div class="grid3" id="ability-grid">
-            <label>STR<input id="f-str" type="number" /></label>
-            <label>DEX<input id="f-dex" type="number" /></label>
-            <label>CON<input id="f-con" type="number" /></label>
-            <label>INT<input id="f-int" type="number" /></label>
-            <label>WIS<input id="f-wis" type="number" /></label>
-            <label>CHA<input id="f-cha" type="number" /></label>
-          </div>
-          <details class="details">
-            <summary>Save bonuses (blank = ability modifier)</summary>
-            <div class="grid3" id="saves-grid">
-              <label>STR<input id="f-save-str" type="number" /></label>
-              <label>DEX<input id="f-save-dex" type="number" /></label>
-              <label>CON<input id="f-save-con" type="number" /></label>
-              <label>INT<input id="f-save-int" type="number" /></label>
-              <label>WIS<input id="f-save-wis" type="number" /></label>
-              <label>CHA<input id="f-save-cha" type="number" /></label>
-            </div>
-          </details>
-          <div class="checks">
-            <label class="check"><input id="f-showHpBar" type="checkbox" checked /> Show HP bar to me</label>
-            <label class="check"><input id="f-playersSeeHpBar" type="checkbox" checked /> Players can see HP bar</label>
-          </div>
-          <div class="row-btns">
-            <button id="save-sheet" class="btn btn-primary">Save Sheet</button>
-            <button id="delete-sheet" class="btn btn-danger">Remove Sheet</button>
-          </div>
-        </div>
-        <div id="sheet-no-token" class="char-empty">Select a token on the map to attach or edit a character sheet.</div>
-
-        <h3 class="section-title">Import / Export (JSON)</h3>
-        <p class="hint">
-          Paste a character JSON below (generated by hand, by an AI assistant or exported from
-          another token), then press Import to attach it to the selected token.
-        </p>
-        <textarea id="io-text" rows="8" spellcheck="false" placeholder='{"name": "Thorin", "maxHp": 44, "ac": 18, ...}'></textarea>
-        <div class="row-btns">
-          <button id="io-import" class="btn btn-primary">Import to selected token</button>
-          <button id="io-export" class="btn">Export active</button>
-          <button id="io-download" class="btn">Download .json</button>
-          <button id="io-copy" class="btn">Copy</button>
-        </div>
-        <label class="file-label">
-          Load file…
-          <input id="io-file" type="file" accept=".json,application/json" />
-        </label>
-        <div id="io-status" class="io-status"></div>
-
-        <details class="details">
-          <summary>Ask an AI to build the character for you</summary>
-          <p class="hint">
-            Copy this prompt into any AI chat, fill in the two brackets, then paste the JSON it
-            returns into the box above.
-          </p>
-          <div class="row-btns">
-            <button id="copy-prompt" class="btn">Copy AI prompt</button>
-            <a class="btn btn-link" href="./docs/character-format.md" target="_blank" rel="noreferrer">Format docs</a>
-          </div>
-          <pre id="llm-prompt" class="prompt-text"></pre>
-        </details>
-      </section>
-
-      <!-- ============ LIBRARY ============ -->
-      <section id="tab-library" class="tab">
-        <h3 class="section-title">Attacks of <span id="lib-char-name">—</span></h3>
-        <div id="manage-attacks" class="manage-attacks"></div>
-
-        <h3 class="section-title">Preset Attacks</h3>
-        <p class="hint">Add standard 5e attacks to the active character. You can tweak numbers afterwards.</p>
-        <div id="preset-list" class="preset-list"></div>
-
-        <h3 class="section-title">Custom Attack</h3>
-        <div class="grid2">
-          <label>Name<input id="c-name" type="text" placeholder="Flame Tongue Slash" /></label>
-          <label>Kind
-            <select id="c-kind">
-              <option value="attack">Attack roll (vs AC)</option>
-              <option value="save">Saving throw</option>
-              <option value="heal">Healing</option>
-            </select>
-          </label>
-          <label class="c-tohit">To-hit bonus<input id="c-toHit" type="number" value="0" /></label>
-          <label class="c-save-ability hidden">Save ability
-            <select id="c-save-ability">
-              <option value="str">STR</option><option value="dex" selected>DEX</option>
-              <option value="con">CON</option><option value="int">INT</option>
-              <option value="wis">WIS</option><option value="cha">CHA</option>
-            </select>
-          </label>
-          <label class="c-save-dc hidden">Save DC<input id="c-save-dc" type="number" value="13" /></label>
-          <label class="c-save-half hidden">Half damage on save
-            <select id="c-save-half"><option value="yes">Yes</option><option value="no">No</option></select>
-          </label>
-          <label>Damage dice<input id="c-damage" type="text" placeholder="2d6+3" /></label>
-          <label>Damage type
-            <select id="c-damageType"></select>
-          </label>
-          <label>Bonus (flat)<input id="c-bonus" type="number" value="0" /></label>
-          <label>Range<input id="c-range" type="text" placeholder="5 ft / 80/320 ft" /></label>
-          <label>Notes<input id="c-notes" type="text" placeholder="Versatile 1d10" /></label>
-        </div>
-        <div class="row-btns">
-          <button id="c-add" class="btn btn-primary">Add attack</button>
-          <button id="c-cancel" class="btn hidden">Cancel edit</button>
-        </div>
-
-        <h3 class="section-title">Quick NPC (GM)</h3>
-        <p class="hint">Attach a ready monster sheet to the selected token. One token — one click.</p>
-        <div id="npc-list" class="preset-list"></div>
-      </section>
-
-      <!-- ============ SETTINGS ============ -->
+      <!-- ============ SETUP ============ -->
       <section id="tab-settings" class="tab">
+        <h3 class="section-title">Where things live</h3>
+        <ul class="howto">
+          <li><b>Right-click a token</b> → <b>Hit points</b> (quick −/+), <b>Edit Statblock</b> <kbd>E</kbd>, <b>Add to Initiative</b> <kbd>I</kbd></li>
+          <li><b>Statblock</b> → stats, attacks, conditions, monster templates, JSON import/export, AI prompt</li>
+          <li><b>Combat tab</b> → your attacks; click one, then click a target on the map</li>
+          <li><b>Turns tab</b> → initiative order, Next turn, camera follows automatically</li>
+        </ul>
+
         <h3 class="section-title">My Setup</h3>
         <label class="check"><input id="s-follow" type="checkbox" checked /> Camera follows the active turn</label>
         <label class="check"><input id="s-toasts" type="checkbox" checked /> Turn notifications</label>
