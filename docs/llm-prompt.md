@@ -28,7 +28,6 @@ Reply with ONLY a JSON object in exactly this format, no markdown, no commentary
       "kind": "attack",
       "toHit": 0,
       "damage": [{ "dice": "1d8", "bonus": 0, "type": "slashing" }],
-      "fx": "slash",
       "range": "5 ft",
       "notes": ""
     }
@@ -38,7 +37,6 @@ Reply with ONLY a JSON object in exactly this format, no markdown, no commentary
 Rules:
 - "kind" is "attack" (roll vs AC), "save" (target rolls a save), or "heal".
 - For "save" attacks add "save": { "ability": "dex", "dc": 13, "halfOnSuccess": true }.
-- "fx" is one of: slash, pierce, blunt, fire, frost, lightning, poison, holy, arcane, heal.
 - Damage "type" is one of: slashing, piercing, bludgeoning, fire, cold, lightning, thunder, poison, acid, radiant, necrotic, psychic, force, healing.
 - "saves" values: use a number for proficient saves, null otherwise.
 - Use official 5e stats for the level/class requested.

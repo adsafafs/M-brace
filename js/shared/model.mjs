@@ -2,7 +2,7 @@
  * Arcane Arena — character sheet model
  * Schema, normalization (for LLM/JSON imports) and HP math.
  */
-import { ABILITIES, DAMAGE_TYPE_FX, FX_KINDS, ID } from "./constants.mjs";
+import { ABILITIES, ID } from "./constants.mjs";
 import { parseDice } from "./dice.mjs";
 
 /** Ability modifier from a score (5e formula) */
@@ -140,12 +140,6 @@ export function normalizeDamageType(type) {
   return aliases[t] || "physical";
 }
 
-function normalizeFx(fx, damageType) {
-  const f = String(fx || "").toLowerCase().trim();
-  if (FX_KINDS.includes(f)) return f;
-  return DAMAGE_TYPE_FX[normalizeDamageType(damageType)] || "slash";
-}
-
 function normalizeSave(save) {
   if (!save || typeof save !== "object") return null;
   const ability = normalizeAbilityKey(save.ability ?? save.stat ?? save.save ?? "") || "dex";
@@ -160,7 +154,7 @@ function normalizeSave(save) {
  * {
  *   name, toHit, kind ("attack"|"save"|"heal"),
  *   damage: "2d6+3" | [{dice,bonus,type}],
- *   damageType, fx, range, notes,
+ *   damageType, range, notes,
  *   save: {ability, dc, halfOnSuccess}
  * }
  */
@@ -190,7 +184,6 @@ export function normalizeAttack(input, index = 0) {
     damage = damage.map((d) => ({ ...d, type: "healing" }));
   }
 
-  const damageType = damage.length ? damage[0].type : "slashing";
   const save = normalizeSave(input.save);
   // Auto-hit attacks (e.g. Magic Missile) skip the d20 entirely
   const autoHit = input.autoHit === true || input.toHit === null;
@@ -206,7 +199,6 @@ export function normalizeAttack(input, index = 0) {
     toHit: kind === "attack" ? toHitValue : 0,
     damage,
     save: kind === "save" ? save : null,
-    fx: normalizeFx(input.fx, damageType),
     range: String(input.range ?? "").slice(0, 24),
     notes: String(input.notes ?? input.description ?? "").slice(0, 200),
   };

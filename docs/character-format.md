@@ -55,7 +55,6 @@ There are three kinds of attack:
   "kind": "attack",
   "toHit": 5,
   "damage": [{ "dice": "2d6", "bonus": 3, "type": "slashing" }],
-  "fx": "slash",
   "range": "5 ft",
   "notes": "Versatile 1d10 two-handed"
 }
@@ -67,7 +66,6 @@ There are three kinds of attack:
   "kind": "save",
   "save": { "ability": "dex", "dc": 15, "halfOnSuccess": true },
   "damage": [{ "dice": "8d6", "bonus": 0, "type": "fire" }],
-  "fx": "fire",
   "range": "150 ft",
   "notes": "20-ft radius"
 }
@@ -78,7 +76,6 @@ There are three kinds of attack:
   "name": "Healing Word",
   "kind": "heal",
   "damage": [{ "dice": "1d4", "bonus": 3, "type": "healing" }],
-  "fx": "heal",
   "range": "60 ft"
 }
 ```
@@ -95,14 +92,12 @@ Damage can be a plain string, and single attacks may omit fields:
 - `toHit`: number or string like `"+5"`; `null` or `"autoHit": true` means no attack roll
 - `save`: `{ "ability": "dex", "dc": 15, "halfOnSuccess": true }` — `ability` also
   accepts full names like `"dexterity"`
-- `range`: free text; ranges like `80/320 ft` or `>= 15 ft` trigger the ranged
-  projectile animation
+- `range`: free text, shown on the attack button (e.g. `5 ft`, `80/320 ft`)
 
 ### Reference values
 
 - Damage types: `slashing piercing bludgeoning fire cold lightning thunder poison
   acid radiant necrotic psychic force healing`
-- FX kinds: `slash pierce blunt fire frost lightning poison holy arcane heal`
 
 ## Rules used by the engine
 
@@ -112,6 +107,6 @@ Damage can be a plain string, and single attacks may omit fields:
 - Saving throws: rolled automatically for the target using its `saves` entry
   (falling back to the ability modifier). Success halves damage when
   `halfOnSuccess` is true.
-- Damage: temporary HP absorbs first; HP floors at 0; reaching 0 triggers the
-  DOWNED effect.
+- Damage: temporary HP absorbs first; HP floors at 0; reaching 0 marks the
+  target as DOWNED (log entry + room-wide toast).
 - Healing: capped at `maxHp`.

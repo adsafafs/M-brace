@@ -1,6 +1,6 @@
 {
   "name": "M-brace",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "manifest_version": 1,
   "author": "adsafafs",
   "homepage_url": "https://github.com/adsafafs/M-brace",
@@ -13,11 +13,5 @@
     "width": 400,
     "height": 640
   },
-  "background_url": "/M-brace/background.html",
-  "permissions": [
-    {
-      "name": "autoplay",
-      "reason": "Play combat sound effects from the background page when attacks resolve."
-    }
-  ]
+  "background_url": "/M-brace/background.html"
 }

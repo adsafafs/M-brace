@@ -184,9 +184,6 @@
             <select id="c-damageType"></select>
           </label>
           <label>Bonus (flat)<input id="c-bonus" type="number" value="0" /></label>
-          <label>Effect
-            <select id="c-fx"></select>
-          </label>
           <label>Range<input id="c-range" type="text" placeholder="5 ft / 80/320 ft" /></label>
           <label>Notes<input id="c-notes" type="text" placeholder="Versatile 1d10" /></label>
         </div>
@@ -202,15 +199,9 @@
 
       <!-- ============ SETTINGS ============ -->
       <section id="tab-settings" class="tab">
-        <h3 class="section-title">My Setup</h3>
-        <label class="check"><input id="s-sound" type="checkbox" checked /> Sound effects</label>
-        <label class="slider-row">Volume <input id="s-volume" type="range" min="0" max="100" value="50" /></label>
-        <div class="row-btns"><button id="s-test" class="btn">Test sound</button></div>
-        <label class="check"><input id="s-shake" type="checkbox" checked /> Screen shake on crits</label>
-
         <h3 class="section-title">Table Settings <span class="gm-tag">(GM)</span></h3>
         <label class="check"><input id="s-autoapply" type="checkbox" checked /> Auto-apply damage to HP</label>
-        <p class="hint">When off, rolls only show numbers and effects — the GM tracks HP manually.</p>
+        <p class="hint">When off, rolls only show numbers — the GM tracks HP manually.</p>
         <div class="row-btns"><button id="s-resync" class="btn">Resync HP bars</button></div>
 
         <h3 class="section-title">Install link</h3>

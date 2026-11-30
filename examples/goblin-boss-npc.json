@@ -17,7 +17,6 @@
       "kind": "attack",
       "toHit": 5,
       "damage": [{ "dice": "1d6", "bonus": 3, "type": "slashing" }],
-      "fx": "slash",
       "range": "5 ft",
       "notes": ""
     },
@@ -26,7 +25,6 @@
       "kind": "attack",
       "toHit": 5,
       "damage": [{ "dice": "1d6", "bonus": 3, "type": "piercing" }],
-      "fx": "pierce",
       "range": "30/120 ft",
       "notes": ""
     }

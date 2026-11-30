@@ -17,7 +17,6 @@
       "kind": "attack",
       "toHit": 6,
       "damage": [{ "dice": "1d10", "bonus": 0, "type": "fire" }],
-      "fx": "fire",
       "range": "120 ft",
       "notes": "Cantrip"
     },
@@ -26,7 +25,6 @@
       "kind": "save",
       "save": { "ability": "dex", "dc": 14, "halfOnSuccess": true },
       "damage": [{ "dice": "8d6", "bonus": 0, "type": "fire" }],
-      "fx": "fire",
       "range": "150 ft",
       "notes": "20-ft radius burst"
     },
@@ -35,7 +33,6 @@
       "kind": "save",
       "save": { "ability": "dex", "dc": 14, "halfOnSuccess": true },
       "damage": [{ "dice": "6d6", "bonus": 0, "type": "lightning" }],
-      "fx": "lightning",
       "range": "100 ft line",
       "notes": ""
     },
@@ -44,7 +41,6 @@
       "kind": "attack",
       "autoHit": true,
       "damage": [{ "dice": "3d4", "bonus": 3, "type": "force" }],
-      "fx": "arcane",
       "range": "120 ft",
       "notes": "Auto-hit darts"
     },
@@ -52,7 +48,6 @@
       "name": "Healing Word",
       "kind": "heal",
       "damage": [{ "dice": "1d4", "bonus": 3, "type": "healing" }],
-      "fx": "heal",
       "range": "60 ft",
       "notes": "Bonus action"
     }

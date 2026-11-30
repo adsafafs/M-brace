@@ -1,19 +1,16 @@
 /**
  * Arcane Arena — persistent background engine
  * Loaded by Owlbear Rodeo via `background_url`. Handles:
- *  - combat event broadcasts → FX, sounds, toasts
+ *  - combat event broadcasts → toasts
  *  - HP bar maintenance
  *  - GM-fallback damage application (when a player lacks edit permission)
  */
 import OBR from "./vendor/obr-sdk.mjs";
-import { CHANNEL, PLAYER_SETTINGS_KEY, DEFAULT_PLAYER_SETTINGS, SHEET_KEY } from "./shared/constants.mjs";
+import { CHANNEL, SHEET_KEY } from "./shared/constants.mjs";
 import { applyDamage, applyHealing, applyTempHp, normalizeSheet } from "./shared/model.mjs";
-import { renderCombatEvent, clearAllFx } from "./fx.mjs";
-import { configureAudio, playFx, playCombatSounds } from "./audio.mjs";
 import { queueBarSync, fullBarSync, setBarRole } from "./bars.mjs";
 
 let myRole = "PLAYER";
-let mySettings = { ...DEFAULT_PLAYER_SETTINGS };
 
 /** Apply a damage/heal mutation to a token's sheet metadata (scene items) */
 async function applySheetMutation(targetId, mutation) {
@@ -55,20 +52,9 @@ async function handleMessage(data) {
   if (!data || typeof data !== "object") return;
   switch (data.type) {
     case "combat-event": {
-      // Every client renders FX + sounds locally
-      try {
-        await renderCombatEvent(data.event);
-      } catch {
-        /* never let FX errors cascade */
-      }
-      playCombatSounds({
-        outcome: data.event.outcome,
-        fx: data.event.fx,
-        ranged: data.event.ranged,
-        downed: data.event.downed,
-      });
       // Toast banners for big moments
       const e = data.event;
+      if (!e || typeof e !== "object") return;
       const label = `${e.attackerName || "Someone"} → ${e.targetName || "target"}`;
       if (e.outcome === "crit") {
         OBR.notification.show(`CRITICAL HIT! ${label} — ${e.amount} damage!`, "INFO").catch(() => {});
@@ -89,10 +75,6 @@ async function handleMessage(data) {
       });
       break;
     }
-    case "test-sound": {
-      playFx("heal");
-      break;
-    }
     case "resync-bars": {
       await fullBarSync();
       break;
@@ -102,20 +84,6 @@ async function handleMessage(data) {
   }
 }
 
-/** Read personal settings from player metadata */
-async function loadPlayerSettings() {
-  try {
-    const meta = await OBR.player.getMetadata();
-    const stored = meta?.[PLAYER_SETTINGS_KEY];
-    if (stored && typeof stored === "object") {
-      mySettings = { ...DEFAULT_PLAYER_SETTINGS, ...stored };
-    }
-  } catch {
-    /* defaults */
-  }
-  configureAudio(mySettings);
-}
-
 OBR.onReady(async () => {
   try {
     myRole = await OBR.player.getRole();
@@ -123,30 +91,23 @@ OBR.onReady(async () => {
     myRole = "PLAYER";
   }
   setBarRole(myRole);
-  await loadPlayerSettings();
 
   // Broadcasts
   OBR.broadcast.onMessage(CHANNEL, (event) => {
     handleMessage(event.data).catch(() => {});
   });
 
-  // Player changes: role (bar visibility) + personal settings
+  // Player changes: role (bar visibility)
   OBR.player.onChange((player) => {
     if (player.role !== myRole) {
       myRole = player.role;
       setBarRole(myRole);
-    }
-    const stored = player.metadata?.[PLAYER_SETTINGS_KEY];
-    if (stored && typeof stored === "object") {
-      mySettings = { ...DEFAULT_PLAYER_SETTINGS, ...stored };
-      configureAudio(mySettings);
     }
   });
 
   // Scene lifecycle
   OBR.scene.onReadyChange(async (ready) => {
     if (ready) {
-      await clearAllFx().catch(() => {});
       await fullBarSync().catch(() => {});
     }
   });
