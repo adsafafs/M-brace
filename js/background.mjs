@@ -14,6 +14,7 @@ import { queueBarSync, fullBarSync, setBarRole } from "./bars.mjs";
 import { registerContextMenus } from "./menus.mjs";
 import { applyTurnOp, repairTurn } from "./initiative.mjs";
 import { applyTurn, refreshRing, resetTurnState, setTurnPlayerId, setTurnPrefs, setTurnRole } from "./turns.mjs";
+import { refreshSceneDpi } from "./geometry.mjs";
 
 let myRole = "PLAYER";
 let myPrefs = { ...DEFAULT_PREFS };
@@ -209,10 +210,16 @@ OBR.onReady(async () => {
     applyTurn(meta).catch(() => {});
   });
 
+  // Grid DPI drives token geometry (bars, ring)
+  OBR.scene.grid.onChange(() => {
+    refreshSceneDpi().then(() => fullBarSync()).catch(() => {});
+  });
+
   // Scene lifecycle
   OBR.scene.onReadyChange(async (ready) => {
     await resetTurnState();
     if (ready) {
+      await refreshSceneDpi();
       await fullBarSync().catch(() => {});
       const meta = await OBR.scene.getMetadata().catch(() => ({}));
       await applyTurn(meta).catch(() => {});
@@ -233,6 +240,7 @@ OBR.onReady(async () => {
   // Initial pass once the scene is ready
   const ready = await OBR.scene.isReady().catch(() => false);
   if (ready) {
+    await refreshSceneDpi();
     await fullBarSync().catch(() => {});
     const meta = await OBR.scene.getMetadata().catch(() => ({}));
     await applyTurn(meta).catch(() => {});

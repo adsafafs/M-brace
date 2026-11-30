@@ -9,6 +9,7 @@ import OBR, { buildShape } from "./vendor/obr-sdk.mjs";
 import { ID, DEFAULT_PREFS } from "./shared/constants.mjs";
 import { sheetFromItem } from "./shared/model.mjs";
 import { readTurn, tokenName } from "./initiative.mjs";
+import { itemBounds, withTimeout } from "./geometry.mjs";
 
 const RING_KEY = `${ID}/turn-ring`;
 const RING_COLOR = "#ffd166";
@@ -39,10 +40,13 @@ function ringId() {
   return `${ID}/turn-ring/${ringCounter.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-async function tokenBounds(id) {
+async function tokenBounds(idOrItem) {
   try {
-    const bounds = await OBR.scene.items.getItemBounds([id]);
-    return bounds && Number.isFinite(bounds.width) ? bounds : null;
+    const item =
+      typeof idOrItem === "string"
+        ? (await withTimeout(OBR.scene.items.getItems((i) => i.id === idOrItem), 2000))[0]
+        : idOrItem;
+    return item ? await itemBounds(item) : null;
   } catch {
     return null;
   }
@@ -66,7 +70,7 @@ function ringSize(bounds) {
 /** Draw the active-turn ring under a token */
 async function drawRing(token) {
   await clearRing();
-  const bounds = await tokenBounds(token.id);
+  const bounds = await tokenBounds(token);
   if (!bounds) return;
   const size = ringSize(bounds);
   const ring = buildShape()
@@ -102,7 +106,7 @@ export async function refreshRing(items) {
     await clearRing();
     return;
   }
-  const bounds = await tokenBounds(token.id);
+  const bounds = await tokenBounds(token);
   if (!bounds) return;
   const size = ringSize(bounds);
   await OBR.scene.local
