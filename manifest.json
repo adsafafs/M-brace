@@ -4,7 +4,7 @@
   "manifest_version": 1,
   "author": "adsafafs",
   "homepage_url": "https://github.com/adsafafs/M-brace",
-  "description": "Video-game style D&D 5e combat for Owlbear Rodeo: character sheets, attack buttons, damage popups, impact FX, screen shake and synthesized sounds.",
+  "description": "Video-game style D&D 5e combat for Owlbear Rodeo",
   "icon": "./icons/logo.svg",
   "action": {
     "title": "Arcane Arena",
