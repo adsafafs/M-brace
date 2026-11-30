@@ -33,7 +33,8 @@ permission.
 2. Open Arcane Arena → **Sheet** tab → paste a character JSON (see
    `docs/character-format.md` or use the AI prompt) → **Import**.
 3. Go to the **Combat** tab → click an attack → click a target token on the map.
-4. Enjoy the show: damage numbers, impact effects, screen shake and sounds.
+4. The roll resolves against the target's sheet, HP bars update and the result
+   lands in the Combat Log.
 
 ## Updating
 
@@ -46,7 +47,5 @@ version.
 | Problem | Fix |
 | --- | --- |
 | "Manifest not found" when adding | Check GitHub Pages is enabled and the URL ends with `/manifest.json` |
-| No sounds | Sounds start after your first click in the room (browser autoplay rules); check Setup tab → Sound effects |
 | Damage not applied to a monster | The attacking player lacks edit permission — the GM's client applies it as a fallback; make sure the GM is online, or grant players update permission in the room settings |
 | HP bars missing | Press Setup → "Resync HP bars"; check "Show HP bar" on the sheet and that playersSeeHpBar is enabled for that token |
-| Effects look wrong after zooming | Effects size themselves to the token; zoom-dependent scaling is clamped by design |

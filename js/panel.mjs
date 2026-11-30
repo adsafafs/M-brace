@@ -6,16 +6,11 @@ import OBR, { isImage } from "./vendor/obr-sdk.mjs";
 import {
   SHEET_KEY,
   SETTINGS_KEY,
-  PLAYER_SETTINGS_KEY,
   CHANNEL,
   ABILITIES,
   ROLL_MODES,
   DAMAGE_TYPE_COLORS,
-  FX_COLORS,
-  FX_KINDS,
-  FX_LABELS,
   DEFAULT_SETTINGS,
-  DEFAULT_PLAYER_SETTINGS,
 } from "./shared/constants.mjs";
 import { rollD20, rollDamage, formatMod, parseDice, formatDice } from "./shared/dice.mjs";
 import {
@@ -28,14 +23,12 @@ import {
   normalizeAttack,
 } from "./shared/model.mjs";
 import { PRESET_ATTACKS, PRESET_NPCS } from "./shared/presets.mjs";
-import { configureAudio, playFx } from "./audio.mjs";
 
 /* ------------------------------------------------------------------ state */
 const state = {
   role: "PLAYER",
   ready: false,
   settings: { ...DEFAULT_SETTINGS },
-  mySettings: { ...DEFAULT_PLAYER_SETTINGS },
   activeTokenId: null,
   activeSheet: null,
   rollMode: "normal",
@@ -167,10 +160,11 @@ function renderAttacks() {
   for (const attack of sheet.attacks) {
     const btn = document.createElement("button");
     btn.className = "attack-btn";
-    const color = attack.kind === "heal" ? FX_COLORS.heal : FX_COLORS[attack.fx] || "var(--accent)";
+    const color =
+      attack.kind === "heal" ? DAMAGE_TYPE_COLORS.healing : DAMAGE_TYPE_COLORS[attack.damage[0]?.type] || "var(--accent)";
     btn.style.borderLeftColor = color;
     const dot = document.createElement("span");
-    dot.className = "attack-fx-dot";
+    dot.className = "attack-type-dot";
     dot.style.background = color;
     const info = document.createElement("span");
     info.className = "attack-info";
@@ -330,8 +324,8 @@ function cancelTargeting() {
 async function getAttackerInfo() {
   const items = await OBR.scene.items.getItems((i) => i.id === state.activeTokenId);
   const item = items[0];
-  if (!item) return { name: state.activeSheet?.name || "Someone", pos: null };
-  return { name: state.activeSheet?.name || item.name || "Someone", pos: item.position };
+  if (!item) return { name: state.activeSheet?.name || "Someone" };
+  return { name: state.activeSheet?.name || item.name || "Someone" };
 }
 
 async function applyToTarget(targetId, { damage = 0, healing = 0 }, sheetBefore = null) {
@@ -381,10 +375,7 @@ async function applyToTarget(targetId, { damage = 0, healing = 0 }, sheetBefore 
 async function resolveAttack(attack, targetItem, acOverride = null) {
   const attacker = await getAttackerInfo();
   const targetSheet = sheetFromItem(targetItem);
-  const targetPos = targetItem.position;
   const targetName = targetSheet?.name || targetItem.name || "target";
-  const ranged = isRanged(attack);
-  const popupColor = DAMAGE_TYPE_COLORS[attack.damage[0]?.type] || "#ffffff";
 
   // --- healing ---
   if (attack.kind === "heal") {
@@ -396,7 +387,6 @@ async function resolveAttack(attack, targetItem, acOverride = null) {
       parts.push(roll.detail);
     }
     let applyResult = "none";
-    let downed = false;
     if (state.settings.autoApplyDamage && targetSheet) {
       const before = { ...targetSheet };
       applyResult = await applyToTarget(targetItem.id, { healing: amount }, before);
@@ -407,12 +397,7 @@ async function resolveAttack(attack, targetItem, acOverride = null) {
         outcome: "heal",
         attackerName: attacker.name,
         targetName,
-        attackerPos: attacker.pos,
-        targetPos,
-        targetId: targetItem.id,
-        fx: "heal",
         amount,
-        ranged: false,
       },
     });
     addLog(
@@ -456,18 +441,8 @@ async function resolveAttack(attack, targetItem, acOverride = null) {
         outcome: passed ? "save-pass" : "save-fail",
         attackerName: attacker.name,
         targetName,
-        attackerPos: attacker.pos,
-        targetPos,
-        targetId: targetItem.id,
-        fx: attack.fx,
         amount: finalAmount,
-        crit: false,
         downed,
-        ranged,
-        saved: passed,
-        saveRoll: `${saveTotal} vs DC ${save.dc}`,
-        halfOnSuccess: save.halfOnSuccess,
-        popupColor,
       },
     });
     addLog(
@@ -534,15 +509,8 @@ async function resolveAttack(attack, targetItem, acOverride = null) {
       outcome,
       attackerName: attacker.name,
       targetName,
-      attackerPos: attacker.pos,
-      targetPos,
-      targetId: targetItem.id,
-      fx: attack.fx,
       amount,
-      crit,
       downed,
-      ranged,
-      popupColor,
     },
   });
 
@@ -561,13 +529,6 @@ async function resolveAttack(attack, targetItem, acOverride = null) {
   }
   if (applyResult === "fallback") addLog("HP will be applied by the GM (you lack edit permission).", "info");
   if (downed) addLog(`${targetName} is DOWNED!`, "crit");
-}
-
-function isRanged(attack) {
-  const range = attack.range || "";
-  if (/\/\s*\d+/.test(range)) return true; // "80/320 ft"
-  const ft = parseInt(range, 10);
-  return Number.isFinite(ft) && ft >= 15;
 }
 
 /* --------------------------------------------------------- sheet persist */
@@ -690,7 +651,6 @@ function loadAttackIntoBuilder(index) {
   $("c-damage").value = first ? first.dice : "";
   $("c-bonus").value = first ? first.bonus || 0 : 0;
   $("c-damageType").value = attack.kind === "heal" ? "healing" : first ? first.type : "slashing";
-  $("c-fx").value = attack.fx;
   $("c-range").value = attack.range || "";
   $("c-notes").value = attack.notes || "";
   updateBuilderVisibility();
@@ -715,7 +675,6 @@ function resetBuilder() {
   $("c-bonus").value = "0";
   $("c-kind").value = "attack";
   $("c-damageType").value = "slashing";
-  $("c-fx").value = "slash";
   updateBuilderVisibility();
   $("c-add").textContent = "Add attack";
   $("c-cancel").classList.add("hidden");
@@ -739,7 +698,6 @@ async function submitBuilder() {
         type: kind === "heal" ? "healing" : $("c-damageType").value,
       },
     ],
-    fx: $("c-fx").value,
     range: $("c-range").value.trim(),
     notes: $("c-notes").value.trim(),
   };
@@ -813,7 +771,6 @@ function exportJson() {
       ...(a.toHit !== null && a.kind === "attack" ? { toHit: a.toHit } : {}),
       ...(a.save ? { save: a.save } : {}),
       damage: a.damage.map((d) => ({ dice: d.dice, bonus: d.bonus, type: d.type })),
-      fx: a.fx,
       range: a.range,
       notes: a.notes,
     })),
@@ -844,7 +801,6 @@ Reply with ONLY a JSON object in exactly this format, no markdown, no commentary
       "kind": "attack",
       "toHit": 0,
       "damage": [{ "dice": "1d8", "bonus": 0, "type": "slashing" }],
-      "fx": "slash",
       "range": "5 ft",
       "notes": ""
     }
@@ -854,7 +810,6 @@ Reply with ONLY a JSON object in exactly this format, no markdown, no commentary
 Rules:
 - "kind" is "attack" (roll vs AC), "save" (target rolls a save), or "heal".
 - For "save" attacks add "save": { "ability": "dex", "dc": 13, "halfOnSuccess": true }.
-- "fx" is one of: slash, pierce, blunt, fire, frost, lightning, poison, holy, arcane, heal.
 - Damage "type" is one of: slashing, piercing, bludgeoning, fire, cold, lightning, thunder, poison, acid, radiant, necrotic, psychic, force, healing.
 - "saves" values: use a number for proficient saves, null otherwise.
 - Use official 5e stats for the level/class requested.`;
@@ -880,34 +835,7 @@ async function loadSettings() {
   } catch {
     /* defaults */
   }
-  try {
-    const meta = await OBR.player.getMetadata();
-    const stored = meta?.[PLAYER_SETTINGS_KEY];
-    if (stored && typeof stored === "object") {
-      state.mySettings = { ...DEFAULT_PLAYER_SETTINGS, ...stored };
-    }
-  } catch {
-    /* defaults */
-  }
-  $("s-sound").checked = state.mySettings.sound;
-  $("s-volume").value = String(Math.round(state.mySettings.volume * 100));
-  $("s-shake").checked = state.mySettings.shake;
   $("s-autoapply").checked = state.settings.autoApplyDamage;
-  configureAudio(state.mySettings);
-}
-
-async function saveMySettings() {
-  state.mySettings = {
-    sound: $("s-sound").checked,
-    volume: parseInt($("s-volume").value, 10) / 100,
-    shake: $("s-shake").checked,
-  };
-  configureAudio(state.mySettings);
-  try {
-    await OBR.player.setMetadata({ [PLAYER_SETTINGS_KEY]: state.mySettings });
-  } catch {
-    /* non-fatal */
-  }
 }
 
 /* ------------------------------------------------------------------- init */
@@ -1019,14 +947,6 @@ function wireUi() {
   $("c-cancel").addEventListener("click", resetBuilder);
 
   // Settings
-  $("s-sound").addEventListener("change", saveMySettings);
-  $("s-shake").addEventListener("change", saveMySettings);
-  $("s-volume").addEventListener("change", saveMySettings);
-  $("s-test").addEventListener("click", () => {
-    configureAudio({ ...state.mySettings, sound: true });
-    playFx("heal");
-    configureAudio(state.mySettings);
-  });
   $("s-autoapply").addEventListener("change", async () => {
     state.settings.autoApplyDamage = $("s-autoapply").checked;
     try {
@@ -1040,7 +960,7 @@ function wireUi() {
     addLog("HP bars resynced.", "info");
   });
 
-  // Damage type + FX selects
+  // Damage type select
   const dtSelect = $("c-damageType");
   for (const [type, color] of Object.entries(DAMAGE_TYPE_COLORS)) {
     const opt = document.createElement("option");
@@ -1048,13 +968,6 @@ function wireUi() {
     opt.textContent = type;
     opt.style.color = color;
     dtSelect.appendChild(opt);
-  }
-  const fxSelect = $("c-fx");
-  for (const kind of FX_KINDS) {
-    const opt = document.createElement("option");
-    opt.value = kind;
-    opt.textContent = FX_LABELS[kind] || kind;
-    fxSelect.appendChild(opt);
   }
 
   // Install link

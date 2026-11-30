@@ -1,28 +1,21 @@
 # Arcane Arena — 5e Combat for Owlbear Rodeo
 
-A video-game style D&D 5e combat addon for [Owlbear Rodeo](https://www.owlbear.rodeo).
-Players press attack buttons, click a target, and the map fights back: floating
-damage numbers, slash arcs and fire bursts on the token, screen shake on crits,
-synthesized sound effects, and HP bars that drop automatically.
+A D&D 5e combat addon for [Owlbear Rodeo](https://www.owlbear.rodeo).
+Players press attack buttons, click a target, and the roll resolves against the
+target's sheet: hits, crits, saves and heals are logged, big moments get a
+room-wide toast, and HP bars drop automatically.
 
 Built for the current Owlbear Rodeo extension platform (manifest v1, SDK 3.x).
 No build step, no external CDN — the SDK is vendored in `js/vendor/`.
 
 ## Features
 
-**Combat like a video game**
+**One-click combat**
 
 - Attack buttons for every move on your sheet — click one, then click a target
   token on the map to strike
-- Floating damage popups (Borderlands style) that rise and fade over the target
-- Impact effects per damage type: slash arcs, piercing strikes, fire bursts
-  with embers, frost hexes, lightning zaps, poison clouds, holy light, arcane
-  runes, healing glows
-- Ranged attacks fire a projectile from attacker to target first
-- White flash on hits, golden **CRIT** fanfares, red **FUMBLE** banners,
-  **DOWNED** moments — plus a real camera shake (via the viewport API)
-- Synthesized sound effects for every damage type (no audio files, WebAudio
-  only), with volume control
+- Room-wide toast banners for **CRIT**, **FUMBLE** and **DOWNED** moments
+- A combat log on every client that records each roll in full
 
 **D&D 5e rules**
 
@@ -67,7 +60,7 @@ Full walkthrough: [`docs/installation.md`](docs/installation.md).
 3. Click an attack → click a target on the map. That's it.
 
 Advantage/disadvantage is a toggle at the top of the Combat tab. The Combat Log
-records every roll. The Setup tab has sounds, shake, auto-apply and the
+records every roll. The Setup tab has auto-apply, HP bar resync and the
 install link.
 
 ## Character JSON
@@ -82,12 +75,12 @@ install link.
   "attacks": [
     { "name": "Greatsword", "kind": "attack", "toHit": 5,
       "damage": [{ "dice": "2d6", "bonus": 3, "type": "slashing" }],
-      "fx": "slash", "range": "5 ft" },
+      "range": "5 ft" },
     { "name": "Fireball", "kind": "save",
       "save": { "ability": "dex", "dc": 15, "halfOnSuccess": true },
-      "damage": [{ "dice": "8d6", "type": "fire" }], "fx": "fire" },
+      "damage": [{ "dice": "8d6", "type": "fire" }] },
     { "name": "Healing Word", "kind": "heal",
-      "damage": [{ "dice": "1d4", "bonus": 3, "type": "healing" }], "fx": "heal" }
+      "damage": [{ "dice": "1d4", "bonus": 3, "type": "healing" }] }
   ]
 }
 ```
@@ -100,9 +93,9 @@ Examples: [`examples/`](examples/).
 
 - `index.html` — the action popover UI (the panel you play from)
 - `background.html` — a persistent engine page every client runs:
-  FX rendering, sounds, HP bar maintenance, GM-fallback damage application
-- Effects and HP bars are **local scene items** (per client), so they need no
-  scene permissions and every player sees them animate smoothly
+  toast notifications, HP bar maintenance, GM-fallback damage application
+- HP bars are **local scene items** (per client), so they need no scene
+  permissions
 - Dice roll locally on each player's device; only results travel over the
   room's broadcast channel (16 KB messages, no server involved)
 - Character sheets live in token metadata under
@@ -120,9 +113,7 @@ index.html               Combat panel (action popover)
 background.html          Persistent engine page
 js/
   panel.mjs              Panel UI logic + 5e resolution
-  background.mjs         Engine: broadcasts, FX, bars, GM fallback
-  fx.mjs                 Damage popups, impact FX, projectiles, shake
-  audio.mjs              WebAudio synthesized sounds
+  background.mjs         Engine: broadcasts, toasts, bars, GM fallback
   bars.mjs               HP bars (local attachment items)
   shared/                Dice engine, sheet model, presets, constants
   vendor/obr-sdk.mjs     Vendored Owlbear Rodeo SDK (esbuild bundle)
