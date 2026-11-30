@@ -128,19 +128,14 @@ function dmgCell(d, roll) {
   return `${expr} ${roll.detail} = ${roll.total}${d.type ? " " + d.type : ""}`;
 }
 
-/** "Boar HP 10→5 (temp 3→0)" or the reason it was not applied */
-function hpCell(name, before, { damage = 0, healing = 0 }, applyResult) {
-  if (!before) return "no sheet";
-  if (applyResult === "fallback") return `${name}: GM applies`;
-  if (applyResult !== "applied") return "HP not applied";
-  if (healing) {
-    const after = Math.min(before.maxHp, before.hp + healing);
-    return `${name} HP ${before.hp}→${after}/${before.maxHp}`;
-  }
-  const absorbed = Math.min(before.tempHp || 0, damage);
-  const after = Math.max(0, before.hp - (damage - absorbed));
-  const temp = absorbed ? ` (temp ${before.tempHp}→${before.tempHp - absorbed})` : "";
-  return `${name} HP ${before.hp}→${after}/${before.maxHp}${temp}`;
+/** "Boar HP 10→5/10 (temp 3→0)" or the reason it was not applied */
+function hpCell(name, result) {
+  if (!result) return "HP not applied";
+  if (result.status === "fallback") return `${name}: GM applies`;
+  if (result.status !== "applied" || !result.before || !result.after) return "HP not applied";
+  const { before, after } = result;
+  const temp = before.tempHp !== after.tempHp ? ` (temp ${before.tempHp}→${after.tempHp})` : "";
+  return `${name} HP ${before.hp}→${after.hp}/${after.maxHp}${temp}`;
 }
 
 /** Broadcast a combat event to every client (including this one) */
@@ -421,9 +416,18 @@ async function getAttackerInfo() {
   return { name: state.activeSheet?.name || item.name || "Someone" };
 }
 
-async function applyToTarget(targetId, { damage = 0, healing = 0 }, sheetBefore = null) {
-  // Returns "applied" | "fallback" | "none"
+/**
+ * Apply damage/healing to the target's sheet.
+ * The numbers reported back (before/after/downed) come from the live draft
+ * inside updateItems — never from the snapshot the panel picked the target
+ * with, which can lag behind edits made in the statblock or quick-HP widget.
+ * Returns { status: "applied" | "fallback" | "none", before, after, downed }.
+ */
+async function applyToTarget(targetId, { damage = 0, healing = 0 }) {
   let ok = false;
+  let before = null;
+  let after = null;
+  let downed = false;
   try {
     await OBR.scene.items.updateItems(
       (i) => i.id === targetId,
@@ -432,8 +436,10 @@ async function applyToTarget(targetId, { damage = 0, healing = 0 }, sheetBefore 
           const raw = draft.metadata?.[SHEET_KEY];
           if (!raw || typeof raw !== "object") continue;
           const sheet = normalizeSheet(raw);
-          if (damage) applyDamage(sheet, damage);
+          before = { hp: sheet.hp, tempHp: sheet.tempHp, maxHp: sheet.maxHp };
+          if (damage) downed = applyDamage(sheet, damage).downed;
           if (healing) applyHealing(sheet, healing);
+          after = { hp: sheet.hp, tempHp: sheet.tempHp, maxHp: sheet.maxHp };
           draft.metadata[SHEET_KEY] = sheet;
           ok = true;
         }
@@ -442,17 +448,13 @@ async function applyToTarget(targetId, { damage = 0, healing = 0 }, sheetBefore 
   } catch {
     ok = false;
   }
-  if (ok && sheetBefore) {
+  if (ok && after) {
     // Verify the write actually landed (players may lack update permission)
     try {
-      const after = await OBR.scene.items.getItems((i) => i.id === targetId);
-      const raw = after[0]?.metadata?.[SHEET_KEY];
-      if (!raw || typeof raw !== "object") return "none";
-      const sheet = normalizeSheet(raw);
-      const expectedHp = healing
-        ? Math.min(sheetBefore.maxHp, sheetBefore.hp + healing)
-        : Math.max(0, sheetBefore.hp - Math.max(0, damage - sheetBefore.tempHp));
-      if (sheet.hp !== expectedHp) ok = false;
+      const items = await OBR.scene.items.getItems((i) => i.id === targetId);
+      const raw = items[0]?.metadata?.[SHEET_KEY];
+      if (!raw || typeof raw !== "object") ok = false;
+      else if (normalizeSheet(raw).hp !== after.hp) ok = false;
     } catch {
       /* keep ok */
     }
@@ -460,9 +462,9 @@ async function applyToTarget(targetId, { damage = 0, healing = 0 }, sheetBefore 
   if (!ok && state.role !== "GM") {
     // Ask the GM's background page to apply it
     await OBR.broadcast.sendMessage(CHANNEL, { type: "gm-apply", targetId, damage, healing });
-    return "fallback";
+    return { status: "fallback", before, after: null, downed: false };
   }
-  return ok ? "applied" : "none";
+  return { status: ok ? "applied" : "none", before, after, downed: ok && downed };
 }
 
 async function resolveAttack(attack, targetItem, acOverride = null) {
@@ -479,17 +481,16 @@ async function resolveAttack(attack, targetItem, acOverride = null) {
       amount += roll.total;
       parts.push(dmgCell(d, roll));
     }
-    let applyResult = "none";
-    const before = targetSheet ? { ...targetSheet } : null;
+    let result = null;
     if (state.settings.autoApplyDamage && targetSheet) {
-      applyResult = await applyToTarget(targetItem.id, { healing: amount }, before);
+      result = await applyToTarget(targetItem.id, { healing: amount });
     }
     await emitCombat({ outcome: "heal", attackerName: attacker.name, attackName: attack.name, targetName, amount });
     logLine("heal", [
       `${attacker.name} › ${attack.name} → ${targetName}`,
       parts.join(" + ") || `${amount}`,
       `HEAL ${amount}`,
-      hpCell(targetName, before, { healing: amount }, applyResult),
+      hpCell(targetName, result),
     ]);
     return;
   }
@@ -512,13 +513,11 @@ async function resolveAttack(attack, targetItem, acOverride = null) {
     if (passed && save.halfOnSuccess) finalAmount = Math.floor(amount / 2);
     if (passed && !save.halfOnSuccess) finalAmount = 0;
 
-    let downed = false;
-    let applyResult = "none";
-    const before = targetSheet ? { ...targetSheet } : null;
+    let result = null;
     if (state.settings.autoApplyDamage && targetSheet && finalAmount > 0) {
-      applyResult = await applyToTarget(targetItem.id, { damage: finalAmount }, before);
-      downed = before.hp > 0 && before.hp - Math.max(0, finalAmount - before.tempHp) <= 0;
+      result = await applyToTarget(targetItem.id, { damage: finalAmount });
     }
+    const downed = Boolean(result?.downed);
 
     await emitCombat({
       outcome: passed ? "save-pass" : "save-fail",
@@ -528,13 +527,13 @@ async function resolveAttack(attack, targetItem, acOverride = null) {
       amount: finalAmount,
       downed,
     });
-    const result = passed ? (save.halfOnSuccess ? "PASS (½ dmg)" : "PASS (no dmg)") : "FAIL";
+    const verdict = passed ? (save.halfOnSuccess ? "PASS (½ dmg)" : "PASS (no dmg)") : "FAIL";
     logLine(passed ? "miss" : "hit", [
       `${attacker.name} › ${attack.name} → ${targetName}`,
       `${save.ability.toUpperCase()} save d20[${roll.kept}] ${formatMod(bonus)} = ${saveTotal} vs DC ${save.dc}`,
-      result,
+      verdict,
       parts.length ? `${parts.join(" + ")}${finalAmount !== amount ? ` → ${finalAmount}` : ""}` : "",
-      finalAmount > 0 ? hpCell(targetName, before, { damage: finalAmount }, applyResult) : "",
+      finalAmount > 0 ? hpCell(targetName, result) : "",
       downed ? "DOWN" : "",
     ]);
     return;
@@ -579,13 +578,11 @@ async function resolveAttack(attack, targetItem, acOverride = null) {
     }
   }
 
-  let downed = false;
-  let applyResult = "none";
-  const before = targetSheet ? { ...targetSheet } : null;
+  let result = null;
   if (hit && amount > 0 && state.settings.autoApplyDamage && targetSheet) {
-    applyResult = await applyToTarget(targetItem.id, { damage: amount }, before);
-    downed = before.hp > 0 && before.hp - Math.max(0, amount - before.tempHp) <= 0;
+    result = await applyToTarget(targetItem.id, { damage: amount });
   }
+  const downed = Boolean(result?.downed);
 
   const outcome = crit ? "crit" : fumble ? "fumble" : hit ? "hit" : "miss";
 
@@ -603,7 +600,7 @@ async function resolveAttack(attack, targetItem, acOverride = null) {
     rollCell,
     resultCell,
     hit ? `${parts.join(" + ")}${parts.length > 1 ? ` = ${amount}` : ""}` : "",
-    hit && amount > 0 ? hpCell(targetName, before, { damage: amount }, applyResult) : "",
+    hit && amount > 0 ? hpCell(targetName, result) : "",
     downed ? "DOWN" : "",
   ]);
 }
