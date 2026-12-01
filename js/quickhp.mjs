@@ -4,7 +4,6 @@
  * selected tokens at once.
  */
 import OBR from "./vendor/obr-sdk.mjs";
-import { SHEET_KEY } from "./shared/constants.mjs";
 import { applyDamage, applyHealing, sheetFromItem } from "./shared/model.mjs";
 import { writeSheet } from "./store.mjs";
 import { openStatblock } from "./menus.mjs";
@@ -35,11 +34,11 @@ function render() {
   }
 }
 
-async function refresh(items = null) {
+async function refresh() {
   try {
     const selection = (await OBR.player.getSelection()) || [];
-    const all = items || (await OBR.scene.items.getItems((i) => selection.includes(i.id)));
-    targets = all.filter((i) => selection.includes(i.id)).map((item) => ({ item, sheet: sheetFromItem(item) }));
+    const all = await OBR.scene.items.getItems((i) => selection.includes(i.id));
+    targets = all.map((item) => ({ item, sheet: sheetFromItem(item) }));
   } catch {
     targets = [];
   }
@@ -78,7 +77,6 @@ OBR.onReady(async () => {
   });
   await refresh();
   OBR.player.onChange(() => refresh().catch(() => {}));
-  OBR.scene.items.onChange((items) => {
-    if (items.some((i) => i.metadata?.[SHEET_KEY])) refresh(items).catch(() => {});
-  });
+  OBR.scene.items.onChange(() => refresh().catch(() => {}));
+  setInterval(() => refresh().catch(() => {}), 500);
 });

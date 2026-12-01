@@ -10,11 +10,10 @@
 import OBR from "./vendor/obr-sdk.mjs";
 import { CHANNEL, SHEET_KEY, PREFS_KEY, DEFAULT_PREFS } from "./shared/constants.mjs";
 import { applyDamage, applyHealing, applyTempHp, normalizeSheet } from "./shared/model.mjs";
-import { queueBarSync, fullBarSync, setBarRole } from "./bars.mjs";
+import { startOverlayLoop, resyncOverlays } from "./bars.mjs";
 import { registerContextMenus } from "./menus.mjs";
 import { applyTurnOp, repairTurn } from "./initiative.mjs";
-import { applyTurn, refreshRing, resetTurnState, setTurnPlayerId, setTurnPrefs, setTurnRole } from "./turns.mjs";
-import { refreshSceneDpi } from "./geometry.mjs";
+import { applyTurn, resetTurnState, setTurnPlayerId, setTurnPrefs, setTurnRole } from "./turns.mjs";
 
 let myRole = "PLAYER";
 let myPrefs = { ...DEFAULT_PREFS };
@@ -118,7 +117,7 @@ async function handleMessage(data) {
       break;
     }
     case "resync-bars": {
-      await fullBarSync();
+      await resyncOverlays();
       break;
     }
     default:
@@ -173,7 +172,6 @@ OBR.onReady(async () => {
   } catch {
     myRole = "PLAYER";
   }
-  setBarRole(myRole);
   setTurnRole(myRole);
   try {
     setTurnPlayerId(await OBR.player.getId());
@@ -198,7 +196,6 @@ OBR.onReady(async () => {
   OBR.player.onChange((player) => {
     if (player.role !== myRole) {
       myRole = player.role;
-      setBarRole(myRole);
       setTurnRole(myRole);
     }
     myPrefs = readPrefs(player.metadata);
@@ -210,38 +207,26 @@ OBR.onReady(async () => {
     applyTurn(meta).catch(() => {});
   });
 
-  // Grid DPI drives token geometry (bars, ring)
-  OBR.scene.grid.onChange(() => {
-    refreshSceneDpi().then(() => fullBarSync()).catch(() => {});
-  });
-
-  // Scene lifecycle
+  // Scene lifecycle (turn events only — overlays handle themselves)
   OBR.scene.onReadyChange(async (ready) => {
-    await resetTurnState();
+    resetTurnState();
     if (ready) {
-      await refreshSceneDpi();
-      await fullBarSync().catch(() => {});
       const meta = await OBR.scene.getMetadata().catch(() => ({}));
       await applyTurn(meta).catch(() => {});
     }
   });
 
-  // Keep bars + ring in sync with token/sheet changes (bars debounce inside)
-  let ringTimer = null;
+  // GM keeps the turn pointer valid when combatants vanish
   OBR.scene.items.onChange((items) => {
-    queueBarSync(items);
-    clearTimeout(ringTimer);
-    ringTimer = setTimeout(() => {
-      refreshRing(items).catch(() => {});
-      if (myRole === "GM") repairTurn(items).catch(() => {});
-    }, 200);
+    if (myRole === "GM") repairTurn(items).catch(() => {});
   });
 
-  // Initial pass once the scene is ready
+  // HP bars, AC badges and the turn ring: a loop that redraws from truth
+  startOverlayLoop();
+
+  // Initial turn pass once the scene is ready
   const ready = await OBR.scene.isReady().catch(() => false);
   if (ready) {
-    await refreshSceneDpi();
-    await fullBarSync().catch(() => {});
     const meta = await OBR.scene.getMetadata().catch(() => ({}));
     await applyTurn(meta).catch(() => {});
   }

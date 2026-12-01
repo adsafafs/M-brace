@@ -9,7 +9,6 @@ import {
   SETTINGS_KEY,
   CHANNEL,
   ABILITIES,
-  ROLL_MODES,
   DAMAGE_TYPE_COLORS,
   DEFAULT_SETTINGS,
   PREFS_KEY,
@@ -784,32 +783,38 @@ OBR.onReady(async () => {
     handleSelectionChange().catch(() => {});
   });
 
-  // React to scene changes (HP updated elsewhere, tokens added/removed)
-  let sceneTimer = null;
-  OBR.scene.items.onChange((items) => {
-    refreshOrder(items).catch(() => {});
-    clearTimeout(sceneTimer);
-    sceneTimer = setTimeout(async () => {
-      if (!state.activeTokenId) return;
-      try {
-        const items = await OBR.scene.items.getItems((i) => i.id === state.activeTokenId);
-        const item = items[0];
+  // Display state (character card, turn order) is re-read from the scene on
+  // a fixed interval and on every change event — no dirty flags to get wrong.
+  let syncing = false;
+  async function syncFromScene() {
+    if (syncing) return;
+    syncing = true;
+    try {
+      if (!(await OBR.scene.isReady())) return;
+      const wanted = (i) => Boolean(i.metadata?.[INITIATIVE_KEY]) || i.id === state.activeTokenId;
+      const items = await OBR.scene.items.getItems(wanted);
+      state.order = buildOrder(items.filter((i) => i.metadata?.[INITIATIVE_KEY]), state.role);
+      if (state.activeTokenId) {
+        const item = items.find((i) => i.id === state.activeTokenId);
         if (!item) {
           state.activeTokenId = null;
           state.activeSheet = null;
-          renderCharCard();
-          renderAttacks();
-          return;
+        } else {
+          const sheet = sheetFromItem(item);
+          if (JSON.stringify(sheet) !== JSON.stringify(state.activeSheet)) state.activeSheet = sheet;
         }
-        const sheet = sheetFromItem(item);
-        state.activeSheet = sheet;
-        renderCharCard();
-        renderAttacks();
-      } catch {
-        /* scene switching */
       }
-    }, 120);
-  });
+      renderCharCard();
+      renderAttacks();
+      renderTurns();
+    } catch {
+      /* scene switching — next pass will catch up */
+    } finally {
+      syncing = false;
+    }
+  }
+  OBR.scene.items.onChange(() => syncFromScene());
+  setInterval(syncFromScene, 1000);
 
   // Shared settings can be changed by the GM
   OBR.scene.onMetadataChange((meta) => {
