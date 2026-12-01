@@ -32,6 +32,7 @@ export const INITIATIVE_KEY = `${ID}/initiative`;
 export const TURN_KEY = `${ID}/turn`;
 export const CHANNEL = `${ID}/events`;
 export const STATBLOCK_POPOVER_ID = `${ID}/popover/statblock`;
+export const LAST_CHARACTER_KEY = `${ID}/last-character`;
 export const EMPTY_TURN = Object.freeze({ active: false, round: 0, currentId: null });
 export const STATBLOCK_URL = new URL("../statblock.html", import.meta.url).href;
 const APPLIED_KEY = `${ID}/applied`;
@@ -459,6 +460,14 @@ export const tokenName = (item, sheet = sheetFromItem(item)) =>
   sheet?.name || item?.name || item?.text?.plainText || "Unnamed";
 export const isCombatant = (item) =>
   isImage(item) && !item.attachedTo && Number.isFinite(item.metadata?.[INITIATIVE_KEY]?.initiative);
+export function buildCharacterList(items, role = "GM") {
+  return (items || [])
+    .filter((item) => isImage(item) && !item.attachedTo && (role === "GM" || item.visible !== false))
+    .sort((a, b) => tokenName(a).localeCompare(tokenName(b)) || a.id.localeCompare(b.id));
+}
+export function chooseCharacterId(characters, previousId) {
+  return characters?.some((item) => item.id === previousId) ? previousId : characters?.[0]?.id ?? null;
+}
 export function buildOrder(items, role = "GM") {
   return (items || [])
     .filter((i) => isCombatant(i) && (role === "GM" || i.visible !== false))
@@ -611,23 +620,13 @@ export async function openStatblock(tokenId, anchorElementId = null) {
   }
   await OBR.popover.open(popover);
 }
-export async function openCharacter(tokenId) {
-  // Do not anchor this popover to the context-menu element: Owlbear removes
-  // that transient element as soon as the menu closes, which also dismisses
-  // anything anchored to it. Opening without an element anchor gives the
-  // character panel its own floating popover lifecycle.
-  await OBR.popover.open({
-    id: `${ID}/character/${encodeURIComponent(tokenId)}`,
-    url: `${new URL("../index.html", import.meta.url).href}?character=${encodeURIComponent(tokenId)}`,
-    width: 380, height: 640,
-  });
-}
 const tokenFilter = [
   { key: "layer", value: "CHARACTER", coordinator: "||" },
   { key: "layer", value: "MOUNT" },
 ];
 export async function registerContextMenus() {
   if (!OBR?.contextMenu?.create) { warn("Context menu API not available"); return; }
+  try { await OBR.contextMenu.remove?.(`${ID}/menu/character`); } catch {}
   await OBR.contextMenu.create({
     id: `${ID}/menu/sheet`,
     shortcut: "E",
@@ -640,24 +639,6 @@ export async function registerContextMenus() {
     onClick: (ctx, elementId) => {
       const token = ctx.items?.[0];
       if (token) openStatblock(token.id, elementId).catch(() => notify("Could not open the statblock.", "ERROR"));
-    },
-  });
-  await OBR.contextMenu.create({
-    id: `${ID}/menu/character`,
-    shortcut: "C",
-    icons: [{
-      icon: asset("../icons/statblock.svg"), label: "Open Character",
-      filter: { max: 1, every: tokenFilter },
-    }],
-    onClick: (ctx) => {
-      const token = ctx.items?.[0];
-      if (!token) return;
-      // OBR dismisses popovers created during the context-menu click lifecycle
-      // when it tears down the menu. Wait until that teardown has completed.
-      const tokenId = token.id;
-      setTimeout(() => {
-        openCharacter(tokenId).catch(() => notify("Could not open the character panel.", "ERROR"));
-      }, 200);
     },
   });
   await OBR.contextMenu.create({
@@ -690,12 +671,6 @@ export async function registerContextMenus() {
 }
 // ------------------------------- combat panel page
 function startPanelPage() {
-  const characterTokenId = new URLSearchParams(location.search).get("character");
-  const viewTab = characterTokenId ? "combat" : "turns";
-  document.body.classList.toggle("character-popover", Boolean(characterTokenId));
-  document.body.classList.toggle("turns-only", !characterTokenId);
-  document.querySelectorAll(".tab-button").forEach((button) => button.classList.toggle("active", button.dataset.tab === viewTab));
-  document.querySelectorAll(".tab").forEach((tab) => tab.classList.toggle("active", tab.id === `tab-${viewTab}`));
   injectStyles("aa-panel-extra-styles", `
     .aa-init-input { width: 48px; text-align: center; font: inherit; font-weight: 700; color: var(--accent,inherit);
       background: rgba(127,127,127,0.14); border: 1px solid rgba(127,127,127,0.3); border-radius: 6px;
@@ -705,12 +680,11 @@ function startPanelPage() {
       padding: 2px 4px; margin-left: 0; font-size: 14px; line-height: 1; border-radius: 4px; }
     .aa-turn-remove:hover { opacity: 1; color: var(--red,#e05252); background: rgba(224,82,82,0.12); }
     @media (max-width: 360px) {
-      .turn-table-head, .turn-row { grid-template-columns: 42px minmax(0,1fr) 42px 26px 40px auto; gap: 4px; }
-      .turn-sheet-button { padding-inline: 3px; }
+      .turn-table-head, .turn-row { grid-template-columns: 42px minmax(0,1fr) 42px 26px auto; gap: 4px; }
     }
   `);
   const ui = {
-    connection: $("connection"), selectionEmpty: $("selection-empty"), selectionCard: $("selection-card"),
+    connection: $("connection"), characterList: $("character-list"), selectionEmpty: $("selection-empty"), selectionCard: $("selection-card"),
     characterName: $("character-name"), characterMeta: $("character-meta"), damageSelf: $("damage-self"),
     healSelf: $("heal-self"), hpAmount: $("hp-amount"), characterStats: $("character-stats"),
     attacks: $("attacks"), hpFill: $("hp-fill"), combatLog: $("combat-log"),
@@ -720,8 +694,10 @@ function startPanelPage() {
     targetingText: $("targeting-text"), acPrompt: $("ac-prompt"), targetAc: $("target-ac"),
     cancelTarget: $("cancel-target"), confirmAc: $("confirm-ac"), editSheet: $("edit-sheet"), addSelected: $("add-selected"),
   };
-  if (!ui.connection || !ui.turnList || !ui.combatLog) { warn("Panel DOM missing critical elements"); return; }
-  const state = { role: "PLAYER", token: null, order: [], turn: { ...EMPTY_TURN },
+  if (!ui.connection || !ui.turnList || !ui.combatLog || !ui.characterList) { warn("Panel DOM missing critical elements"); return; }
+  let selectedCharacterId = null;
+  try { selectedCharacterId = localStorage.getItem(LAST_CHARACTER_KEY); } catch {}
+  const state = { role: "PLAYER", token: null, characters: [], order: [], turn: { ...EMPTY_TURN },
     pendingAttack: null, pendingTarget: null, deferredTurnRender: false };
   const logs = [];
   function setLog(message, kind = "info") {
@@ -737,6 +713,33 @@ function startPanelPage() {
       const row = el("div", `log-entry ${entry.kind}`);
       row.append(el("span", "log-time", entry.time), el("span", "", entry.message));
       return row;
+    }));
+  }
+  function renderCharacters() {
+    const list = ui.characterList;
+    if (!state.characters.length) {
+      list.className = "character-list empty";
+      list.textContent = "No characters found.";
+      return;
+    }
+    list.className = "character-list";
+    list.replaceChildren(...state.characters.map((item) => {
+      const sheet = sheetFromItem(item);
+      const privateStats = sheet && state.role !== "GM" && sheet.playersSeeStats === false;
+      const meta = privateStats ? "Stats hidden"
+        : sheet ? `HP ${sheet.hp}/${sheet.maxHp} · AC ${sheet.ac}` : "No sheet";
+      const button = el("button", `character-choice${item.id === selectedCharacterId ? " active" : ""}`);
+      button.type = "button";
+      button.setAttribute("aria-pressed", String(item.id === selectedCharacterId));
+      button.append(el("span", "character-choice-name", tokenName(item, sheet)), el("span", "character-choice-meta", meta));
+      button.addEventListener("click", () => {
+        selectedCharacterId = item.id;
+        try { localStorage.setItem(LAST_CHARACTER_KEY, item.id); } catch {}
+        state.token = item;
+        renderCharacters();
+        renderCharacter();
+      });
+      return button;
     }));
   }
   const hpLabel = (sheet) => {
@@ -860,12 +863,7 @@ function startPanelPage() {
       if (active) name.append(el("span", "turn-current", "Now"));
       const hp = entry.privateStats ? "Hidden" : entry.hp === null ? "—" : `${entry.hp}/${entry.maxHp}`;
       const ac = entry.privateStats ? "Hidden" : entry.ac === null ? "—" : String(entry.ac);
-      const sheet = el("button", "button turn-sheet-button", "Open");
-      sheet.type = "button";
-      sheet.title = entry.hasSheet ? `Open ${entry.name}'s sheet` : `Add a sheet for ${entry.name}`;
-      sheet.setAttribute("aria-label", `${entry.hasSheet ? "Open" : "Add"} sheet for ${entry.name}`);
-      sheet.addEventListener("click", () => openStatblock(entry.id).catch(() => setLog(`Could not open ${entry.name}'s sheet.`, "miss")));
-      row.append(createInitInput(entry), name, el("span", "turn-hp", hp), el("span", "turn-ac", ac), sheet);
+      row.append(createInitInput(entry), name, el("span", "turn-hp", hp), el("span", "turn-ac", ac));
       if (gm) {
         const rm = el("button", "aa-turn-remove", "×");
         rm.type = "button";
@@ -969,21 +967,28 @@ function startPanelPage() {
         OBR.player.getSelection().catch(() => []),
       ]);
       state.order = buildOrder(items, state.role);
+      state.characters = buildCharacterList(items, state.role);
+      const nextCharacterId = chooseCharacterId(state.characters, selectedCharacterId);
+      if (nextCharacterId !== selectedCharacterId) {
+        selectedCharacterId = nextCharacterId;
+        try {
+          if (selectedCharacterId) localStorage.setItem(LAST_CHARACTER_KEY, selectedCharacterId);
+          else localStorage.removeItem(LAST_CHARACTER_KEY);
+        } catch {}
+      }
+      const selectedCharacter = state.characters.find((item) => item.id === selectedCharacterId) || null;
       const selected = items.filter((i) => selection.includes(i.id) && isImage(i) && !i.attachedTo);
       const targetPick = state.pendingAttack
         ? selected.find((i) => i.id !== state.pendingAttack.attackerId)
         : null;
-      const pinned = characterTokenId ? items.find((i) => i.id === characterTokenId && isImage(i) && !i.attachedTo) : null;
-      const picked = targetPick || pinned || (selected.length === 1 ? selected[0] : null);
+      renderCharacters();
       if (state.pendingAttack && targetPick) {
         const atk = state.pendingAttack;
         state.pendingAttack = null;
         ui.targeting?.classList.add("hidden");
-        state.token = picked;
-        renderCharacter();
-        resolveAttack(atk, picked).catch((err) => { warn("resolveAttack failed", err); setLog("Could not resolve that action.", "miss"); });
+        resolveAttack(atk, targetPick).catch((err) => { warn("resolveAttack failed", err); setLog("Could not resolve that action.", "miss"); });
       } else {
-        state.token = picked;
+        state.token = selectedCharacter;
         renderCharacter();
       }
       renderTurns();
