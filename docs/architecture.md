@@ -34,6 +34,8 @@ order or is deleted.
 ## Scope
 
 The rules code only handles d20 attacks, simple damage expressions, HP, healing
-and turn order. Saving throws are manual actions. There are no client-local map
-overlays, camera animation, background intervals, external libraries, or
-application build step. The only vendor file is the Owlbear SDK.
+and turn order. Saving throws are manual actions. When the active turn changes,
+each client pans to and selects the active token for a local map highlight. The
+extension does not create shared map overlays, run background intervals, use
+external libraries, or require an application build step. The only vendor file
+is the Owlbear SDK.
