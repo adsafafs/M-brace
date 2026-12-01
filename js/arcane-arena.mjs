@@ -462,11 +462,19 @@ export const isCombatant = (item) =>
 export function buildOrder(items, role = "GM") {
   return (items || [])
     .filter((i) => isCombatant(i) && (role === "GM" || i.visible !== false))
-    .map((i) => ({
-      id: i.id, name: tokenName(i),
-      initiative: i.metadata[INITIATIVE_KEY].initiative,
-      hidden: i.visible === false,
-    }))
+    .map((i) => {
+      const sheet = sheetFromItem(i);
+      const privateStats = role !== "GM" && sheet?.playersSeeStats === false;
+      return {
+        id: i.id, name: tokenName(i, sheet),
+        initiative: i.metadata[INITIATIVE_KEY].initiative,
+        hp: sheet && !privateStats ? sheet.hp : null,
+        maxHp: sheet && !privateStats ? sheet.maxHp : null,
+        ac: sheet && !privateStats ? sheet.ac : null,
+        hasSheet: Boolean(sheet), privateStats,
+        hidden: i.visible === false,
+      };
+    })
     .sort((a, b) => b.initiative - a.initiative || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 }
 const idsFrom = (list) => [...new Set((list || []).map((i) => (typeof i === "string" ? i : i?.id)).filter(Boolean))];
@@ -654,13 +662,17 @@ export async function registerContextMenus() {
 // ------------------------------- combat panel page
 function startPanelPage() {
   injectStyles("aa-panel-extra-styles", `
-    .aa-init-input { width: 56px; text-align: right; font: inherit; font-weight: 600; color: inherit;
+    .aa-init-input { width: 48px; text-align: center; font: inherit; font-weight: 700; color: var(--accent,inherit);
       background: rgba(127,127,127,0.14); border: 1px solid rgba(127,127,127,0.3); border-radius: 6px;
-      padding: 2px 6px; margin-left: auto; }
+      padding: 3px 2px; margin: 0; }
     .aa-init-input:focus { outline: 2px solid var(--accent,#6c8cff); outline-offset: -1px; background: rgba(127,127,127,0.22); }
     .aa-turn-remove { background: transparent; border: none; color: inherit; opacity: 0.55; cursor: pointer;
-      padding: 2px 5px; margin-left: 4px; font-size: 14px; line-height: 1; border-radius: 4px; }
+      padding: 2px 4px; margin-left: 0; font-size: 14px; line-height: 1; border-radius: 4px; }
     .aa-turn-remove:hover { opacity: 1; color: var(--red,#e05252); background: rgba(224,82,82,0.12); }
+    @media (max-width: 360px) {
+      .turn-table-head, .turn-row { grid-template-columns: 42px minmax(0,1fr) 42px 26px 40px auto; gap: 4px; }
+      .turn-sheet-button { padding-inline: 3px; }
+    }
   `);
   const ui = {
     connection: $("connection"), selectionEmpty: $("selection-empty"), selectionCard: $("selection-card"),
@@ -669,7 +681,7 @@ function startPanelPage() {
     attacks: $("attacks"), hpFill: $("hp-fill"), combatLog: $("combat-log"),
     turnRound: $("turn-round"), turnCurrent: $("turn-current"), startCombat: $("start-combat"),
     previousTurn: $("previous-turn"), nextTurn: $("next-turn"), endCombat: $("end-combat"),
-    clearOrder: $("clear-order"), turnList: $("turn-list"), targeting: $("targeting"),
+    clearOrder: $("clear-order"), turnList: $("turn-list"), turnTableHead: $("turn-table-head"), targeting: $("targeting"),
     targetingText: $("targeting-text"), acPrompt: $("ac-prompt"), targetAc: $("target-ac"),
     cancelTarget: $("cancel-target"), confirmAc: $("confirm-ac"), editSheet: $("edit-sheet"), addSelected: $("add-selected"),
   };
@@ -798,14 +810,26 @@ function startPanelPage() {
       state.deferredTurnRender = true; return;
     }
     state.deferredTurnRender = false;
-    if (!state.order.length) { list.className = "empty"; list.textContent = "No combatants yet."; return; }
+    if (!state.order.length) {
+      ui.turnTableHead?.classList.add("hidden");
+      list.className = "empty"; list.textContent = "No combatants yet."; return;
+    }
+    ui.turnTableHead?.classList.remove("hidden");
     list.classList.remove("empty");
-    list.replaceChildren(...state.order.map((entry, idx) => {
+    list.replaceChildren(...state.order.map((entry) => {
       const active = state.turn.active && state.turn.currentId === entry.id;
       const row = el("div", `turn-row${active ? " active" : ""}`);
+      row.setAttribute("aria-current", active ? "step" : "false");
       const name = el("span", "turn-name", entry.name + (entry.hidden && gm ? " (hidden)" : ""));
       if (active) name.append(el("span", "turn-current", "Now"));
-      row.append(el("span", "turn-number", String(idx + 1)), name, createInitInput(entry));
+      const hp = entry.privateStats ? "Hidden" : entry.hp === null ? "—" : `${entry.hp}/${entry.maxHp}`;
+      const ac = entry.privateStats ? "Hidden" : entry.ac === null ? "—" : String(entry.ac);
+      const sheet = el("button", "button turn-sheet-button", "Open");
+      sheet.type = "button";
+      sheet.title = entry.hasSheet ? `Open ${entry.name}'s sheet` : `Add a sheet for ${entry.name}`;
+      sheet.setAttribute("aria-label", `${entry.hasSheet ? "Open" : "Add"} sheet for ${entry.name}`);
+      sheet.addEventListener("click", () => openStatblock(entry.id).catch(() => setLog(`Could not open ${entry.name}'s sheet.`, "miss")));
+      row.append(createInitInput(entry), name, el("span", "turn-hp", hp), el("span", "turn-ac", ac), sheet);
       if (gm) {
         const rm = el("button", "aa-turn-remove", "×");
         rm.type = "button";

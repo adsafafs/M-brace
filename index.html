@@ -17,7 +17,7 @@
     </header>
 
     <nav class="tabs" aria-label="Main sections">
-      <button class="tab-button active" data-tab="combat">Combat</button>
+      <button class="tab-button active" data-tab="combat">Attacks</button>
       <button class="tab-button" data-tab="turns">Turns</button>
     </nav>
 
@@ -80,7 +80,10 @@
           <div class="button-row">
             <button id="clear-order" class="button quiet">Clear order</button>
           </div>
-          <h2 class="section-title">Initiative</h2>
+          <h2 class="section-title">Turn order</h2>
+          <div id="turn-table-head" class="turn-table-head hidden" aria-hidden="true">
+            <span>Init</span><span>Combatant</span><span>HP</span><span>AC</span><span>Sheet</span>
+          </div>
           <div id="turn-list" class="turn-list empty">No combatants yet.</div>
           <p class="hint">Initiative is rolled when tokens are added. The GM controls the turn pointer.</p>
         </section>

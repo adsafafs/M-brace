@@ -1,11 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  INITIATIVE_KEY,
+  SHEET_KEY,
   TURN_KEY,
   advance,
   applyDamage,
   applyHealing,
   applySheetOps,
+  buildOrder,
   formatActionLines,
   normalizeSheet,
   parseActionLines,
@@ -142,6 +145,19 @@ test("max HP can be changed before setting current HP", () => {
 
 test("invalid sheets are rejected", () => {
   assert.throws(() => normalizeSheet(null), /must be an object/);
+});
+
+test("turn order is sorted by initiative and includes privacy-aware sheet stats", () => {
+  const items = [
+    { id: "slow", type: "IMAGE", metadata: { [INITIATIVE_KEY]: { initiative: 8 }, [SHEET_KEY]: { name: "Mira", hp: 7, maxHp: 12, ac: 15 } } },
+    { id: "fast", type: "IMAGE", metadata: { [INITIATIVE_KEY]: { initiative: 19 }, [SHEET_KEY]: { name: "Orin", hp: 9, maxHp: 9, ac: 17, playersSeeStats: false } } },
+  ];
+  const gmOrder = buildOrder(items, "GM");
+  assert.deepEqual(gmOrder.map(({ id }) => id), ["fast", "slow"]);
+  assert.deepEqual([gmOrder[0].hp, gmOrder[0].ac], [9, 17]);
+  const playerOrder = buildOrder(items, "PLAYER");
+  assert.deepEqual([playerOrder[0].hp, playerOrder[0].maxHp, playerOrder[0].ac], [null, null, null]);
+  assert.equal(playerOrder[0].privateStats, true);
 });
 
 test("turn order wraps rounds in either direction", () => {
