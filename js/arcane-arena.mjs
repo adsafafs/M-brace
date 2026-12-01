@@ -11,63 +11,72 @@ if (typeof window !== "undefined") {
   isImage = sdk.isImage;
 }
 
-// ------------------------------- constants
-
-/** Stable namespace for metadata stored by this extension. */
+// ------------------------------- constants & core helpers
 export const ID = "rodeo.arcanearena.combat";
 export const SHEET_KEY = `${ID}/sheet`;
 export const INITIATIVE_KEY = `${ID}/initiative`;
 export const TURN_KEY = `${ID}/turn`;
 export const CHANNEL = `${ID}/events`;
 export const STATBLOCK_POPOVER_ID = `${ID}/popover/statblock`;
+export const EMPTY_TURN = Object.freeze({ active: false, round: 0, currentId: null });
+export const STATBLOCK_URL = new URL("../statblock.html", import.meta.url).href;
+
+const APPLIED_KEY = `${ID}/applied`;
+const LEGACY_OPS_KEY = `${SHEET_KEY}/ops`;
+
+const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
+const int = (v, fallback, min, max) => {
+  const n = typeof v === "string" && !v.trim() ? NaN : Number(v);
+  return Number.isFinite(n) ? clamp(Math.trunc(n), min, max) : fallback;
+};
+const getRole = () => OBR.player.getRole().catch(() => "PLAYER");
+const notify = (text, variant = "DEFAULT") => OBR.notification.show(text, variant).catch(() => {});
+const syncTheme = () =>
+  OBR.theme.getTheme().then((t) => document.body.classList.toggle("light", t.mode === "LIGHT")).catch(() => {});
+
+const $ = (id) => document.getElementById(id);
+const el = (tag, className, text) => {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+};
 
 // ------------------------------- dice
-
-/** Small dice parser and roller. Accepts expressions such as 2d6+1d4+3. */
-
 export function parseDice(expression) {
   const text = String(expression ?? "").replace(/\s+/g, "").toLowerCase();
   if (!text || text.length > 80) return null;
-
   const terms = [];
   let diceCount = 0;
-  let index = 0;
-  while (index < text.length) {
+  let i = 0;
+  while (i < text.length) {
     if (terms.length >= 12) return null;
     let sign = 1;
-    if (text[index] === "+" || text[index] === "-") {
-      sign = text[index] === "-" ? -1 : 1;
-      index += 1;
-    } else if (index !== 0) {
+    if (text[i] === "+" || text[i] === "-") {
+      sign = text[i++] === "-" ? -1 : 1;
+    } else if (i !== 0) {
       return null;
     }
-
-    const match = /^(?:(\d*)d(\d+)|(\d+))/i.exec(text.slice(index));
-    if (!match) return null;
-    index += match[0].length;
-
-    if (match[3] !== undefined) {
-      const value = Number(match[3]);
+    const m = /^(?:(\d*)d(\d+)|(\d+))/.exec(text.slice(i));
+    if (!m) return null;
+    i += m[0].length;
+    if (m[3] !== undefined) {
+      const value = Number(m[3]);
       if (!Number.isSafeInteger(value) || value > 999999) return null;
       terms.push({ sign, value });
       continue;
     }
-
-    const count = match[1] === "" ? 1 : Number(match[1]);
-    const sides = Number(match[2]);
+    const count = m[1] === "" ? 1 : Number(m[1]);
+    const sides = Number(m[2]);
     if (!Number.isInteger(count) || count < 1 || count > 100) return null;
     if (!Number.isInteger(sides) || sides < 2 || sides > 1000) return null;
-    diceCount += count;
-    if (diceCount > 200) return null;
+    if ((diceCount += count) > 200) return null;
     terms.push({ sign, count, sides });
   }
-
   return terms.length ? terms : null;
 }
 
-export function rollDie(sides) {
-  return Math.floor(Math.random() * sides) + 1;
-}
+export const rollDie = (sides) => Math.floor(Math.random() * sides) + 1;
 
 export function rollD20(mode = "normal") {
   const rolls = [rollDie(20)];
@@ -76,27 +85,21 @@ export function rollD20(mode = "normal") {
   return { kept, rolls, mode };
 }
 
-/** On a critical hit, roll every damage die twice; flat bonuses stay once. */
 export function rollDamage(expression, critical = false) {
   const terms = parseDice(expression);
   if (!terms) throw new Error(`Invalid dice expression: ${expression}`);
-
   let total = 0;
-  const details = [];
-  for (const term of terms) {
-    if (term.sides === undefined) {
-      total += term.sign * term.value;
-      details.push(`${term.sign < 0 ? "-" : "+"}${term.value}`);
-      continue;
+  const details = terms.map((t) => {
+    const sign = t.sign < 0 ? "-" : "+";
+    if (t.sides === undefined) {
+      total += t.sign * t.value;
+      return `${sign}${t.value}`;
     }
-
-    const count = term.count * (critical ? 2 : 1);
-    const rolls = Array.from({ length: count }, () => rollDie(term.sides));
-    total += term.sign * rolls.reduce((sum, roll) => sum + roll, 0);
-    const sign = term.sign < 0 ? "-" : "+";
-    details.push(`${sign}${count}d${term.sides} [${rolls.join(",")}]`);
-  }
-
+    const count = t.count * (critical ? 2 : 1);
+    const rolls = Array.from({ length: count }, () => rollDie(t.sides));
+    total += t.sign * rolls.reduce((a, b) => a + b, 0);
+    return `${sign}${count}d${t.sides} [${rolls.join(",")}]`;
+  });
   return {
     total: Math.max(0, total),
     detail: details.join(" ").replace(/^\+/, "") || "0",
@@ -104,19 +107,11 @@ export function rollDamage(expression, critical = false) {
 }
 
 export function formatMod(value) {
-  const number = Math.trunc(Number(value) || 0);
-  return number >= 0 ? `+${number}` : String(number);
+  const n = Math.trunc(Number(value) || 0);
+  return n >= 0 ? `+${n}` : String(n);
 }
 
 // ------------------------------- sheet model
-
-/** Character-sheet shape and the HP rules used by every UI surface. */
-
-const integer = (value, fallback, min, max) => {
-  const number = typeof value === "string" && value.trim() === "" ? NaN : Number(value);
-  return Number.isFinite(number) ? Math.max(min, Math.min(max, Math.trunc(number))) : fallback;
-};
-
 export function defaultSheet(name = "New Character") {
   return {
     version: 1,
@@ -131,91 +126,71 @@ export function defaultSheet(name = "New Character") {
   };
 }
 
-function damagePart(value) {
-  if (typeof value === "number" || typeof value === "string") return String(value).trim();
-  if (!value || typeof value !== "object") return "";
-  const formula = String(value.dice ?? value.formula ?? value.expression ?? value.damage ?? "").trim();
-  const bonus = integer(value.bonus ?? value.mod ?? 0, 0, -999, 999);
-  if (!formula) return String(bonus);
-  return `${formula}${bonus > 0 ? "+" : ""}${bonus || ""}`;
-}
-
-function damageExpression(value) {
-  const parts = (Array.isArray(value) ? value : [value])
-    .map(damagePart)
-    .filter(Boolean);
-  return parts.join("+").replace(/\+\-/g, "-") || "1";
+function damagePart(v) {
+  if (typeof v === "number" || typeof v === "string") return String(v).trim();
+  if (!v || typeof v !== "object") return "";
+  const formula = String(v.dice ?? v.formula ?? v.expression ?? v.damage ?? "").trim();
+  const bonus = int(v.bonus ?? v.mod ?? 0, 0, -999, 999);
+  return !formula ? String(bonus) : `${formula}${bonus > 0 ? "+" : ""}${bonus || ""}`;
 }
 
 export function normalizeAttack(input, index = 0) {
   if (!input || typeof input !== "object") return null;
-
   const oldKind = String(input.kind ?? input.type ?? "attack").toLowerCase();
   const kind = oldKind === "heal" ? "heal" : oldKind === "save" || oldKind === "manual" ? "manual" : "attack";
-  const rawDamage = input.damage ?? input.damageFormula ?? input.dice ?? input.formula;
-  const damage = damageExpression(rawDamage ?? (kind === "heal" ? "1d8" : "1"));
+  const rawDamage = input.damage ?? input.damageFormula ?? input.dice ?? input.formula ?? (kind === "heal" ? "1d8" : "1");
+  const damage = (Array.isArray(rawDamage) ? rawDamage : [rawDamage])
+    .map(damagePart)
+    .filter(Boolean)
+    .join("+")
+    .replace(/\+-/g, "-") || "1";
   if (!parseDice(damage)) return null;
 
   let notes = String(input.notes ?? input.description ?? "").slice(0, 160);
   if (oldKind === "save" && input.save && !notes) {
-    const save = input.save;
-    const ability = String(save.ability ?? "dex").toUpperCase();
-    const dc = integer(save.dc, 13, 1, 40);
-    notes = `${ability} save DC ${dc}${save.halfOnSuccess ? "; half damage on success" : ""}`;
+    const { ability = "dex", dc, halfOnSuccess } = input.save;
+    notes = `${String(ability).toUpperCase()} save DC ${int(dc, 13, 1, 40)}${halfOnSuccess ? "; half damage on success" : ""}`;
   }
-
   const rawHit = input.toHit === null || input.autoHit === true
     ? null
     : input.toHit ?? input.attackBonus ?? input.hit ?? input.modifier ?? 0;
-  const autoHit = rawHit === null;
-  const toHit = kind === "attack" && !autoHit
-    ? integer(rawHit, 0, -20, 40)
-    : null;
 
   return {
     ...input,
     id: String(input.id ?? `attack-${index + 1}`).slice(0, 48),
     name: String(input.name ?? input.attackName ?? input.title ?? `Attack ${index + 1}`).slice(0, 40),
     kind,
-    toHit,
+    toHit: kind === "attack" && rawHit !== null ? int(rawHit, 0, -20, 40) : null,
     damage,
     notes,
   };
 }
 
-/** Convert current and older sheet metadata to the small, stable core shape. */
 export function normalizeSheet(input) {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     throw new Error("A character sheet must be an object");
   }
-  const source = input.sheet && typeof input.sheet === "object"
-    ? input.sheet
-    : input.character && typeof input.character === "object"
-      ? input.character
-      : input;
+  const src = (input.sheet && typeof input.sheet === "object" && input.sheet) ||
+    (input.character && typeof input.character === "object" && input.character) ||
+    input;
+  const maxHp = int(src.maxHp ?? src.hpMax ?? src.hitPoints?.max, 10, 1, 9999);
+  const hp = int(src.hp ?? src.currentHp ?? src.hitPoints?.current, maxHp, 0, 9999);
+  const attacks = Array.isArray(src.attacks) ? src.attacks : Array.isArray(src.actions) ? src.actions : [];
+  const vis = src.playersSeeStats ?? src.playersSeeHpBar;
+  const playersSeeStats = typeof vis === "boolean" ? vis : String(src.sheetType || "").toLowerCase() !== "npc";
 
-  const maxHp = integer(source.maxHp ?? source.hpMax ?? source.hitPoints?.max, 10, 1, 9999);
-  const hp = integer(source.hp ?? source.currentHp ?? source.hitPoints?.current, maxHp, 0, 9999);
-  const attackList = Array.isArray(source.attacks) ? source.attacks : Array.isArray(source.actions) ? source.actions : [];
-  const visibility = source.playersSeeStats ?? source.playersSeeHpBar;
-  const playersSeeStats = typeof visibility === "boolean"
-    ? visibility
-    : String(source.sheetType || "").toLowerCase() !== "npc";
-
-  // Keep extra keys from older sheets so simplifying the addon never erases
-  // data the new editor does not use (for example abilities or conditions).
   return {
-    ...source,
+    ...src,
     version: 1,
-    name: String(source.name ?? source.characterName ?? "Unnamed").slice(0, 48) || "Unnamed",
+    name: String(src.name ?? src.characterName ?? "Unnamed").slice(0, 48) || "Unnamed",
     maxHp,
     hp: Math.min(hp, maxHp),
-    tempHp: integer(source.tempHp ?? source.temp, 0, 0, 999),
-    ac: integer(source.ac ?? source.armorClass, 10, 0, 60),
-    initiativeBonus: integer(source.initiativeBonus ?? source.initiative, 0, -20, 20),
+    tempHp: int(src.tempHp ?? src.temp, 0, 0, 999),
+    ac: int(src.ac ?? src.armorClass, 10, 0, 60),
+    initiativeBonus: int(src.initiativeBonus ?? src.initiative, 0, -20, 20),
     playersSeeStats,
     playersSeeHpBar: playersSeeStats,
-    attacks: attackList.map(normalizeAttack).filter(Boolean).slice(0, 32),
+    attacks: attacks.map(normalizeAttack).filter(Boolean).slice(0, 32),
   };
 }
 
@@ -229,16 +204,15 @@ export function sheetFromItem(item) {
   }
 }
 
-/** Temporary HP absorbs damage first; current HP never falls below zero. */
 export function applyDamage(sheet, amount) {
-  const damage = integer(amount, 0, 0, 999999);
+  const total = int(amount, 0, 0, 999999);
   const hpBefore = sheet.hp;
   const tempBefore = sheet.tempHp;
-  const absorbed = Math.min(tempBefore, damage);
+  const absorbed = Math.min(tempBefore, total);
   sheet.tempHp -= absorbed;
-  sheet.hp = Math.max(0, hpBefore - (damage - absorbed));
+  sheet.hp = Math.max(0, hpBefore - (total - absorbed));
   return {
-    total: damage,
+    total,
     absorbed,
     dealt: hpBefore - sheet.hp,
     hpBefore,
@@ -251,53 +225,55 @@ export function applyDamage(sheet, amount) {
 
 export function applyHealing(sheet, amount) {
   const before = sheet.hp;
-  sheet.hp = Math.min(sheet.maxHp, before + integer(amount, 0, 0, 999999));
+  sheet.hp = Math.min(sheet.maxHp, before + int(amount, 0, 0, 999999));
   return sheet.hp - before;
 }
 
-/** Apply a short list of serializable changes to the latest sheet value. */
+const MUTABLE_FIELDS = new Set([
+  "name", "maxHp", "hp", "tempHp", "ac", "initiativeBonus", "playersSeeStats", "playersSeeHpBar", "attacks",
+]);
+
 export function applySheetOps(current, ops) {
   let sheet = normalizeSheet(current);
-  for (const operation of Array.isArray(ops) ? ops : []) {
-    if (!operation || typeof operation !== "object") continue;
-    if (operation.op === "replace" && operation.sheet && typeof operation.sheet === "object") {
-      sheet = normalizeSheet({ ...sheet, ...operation.sheet });
-    } else if (operation.op === "damage") {
-      applyDamage(sheet, operation.n);
-    } else if (operation.op === "heal") {
-      applyHealing(sheet, operation.n);
-    } else if (operation.op === "set" && ["name", "maxHp", "hp", "tempHp", "ac", "initiativeBonus", "playersSeeStats", "playersSeeHpBar", "attacks"].includes(operation.field)) {
-      sheet = normalizeSheet({ ...sheet, [operation.field]: operation.value });
+  for (const op of Array.isArray(ops) ? ops : []) {
+    if (!op || typeof op !== "object") continue;
+    if (op.op === "replace" && op.sheet && typeof op.sheet === "object") {
+      sheet = normalizeSheet({ ...sheet, ...op.sheet });
+    } else if (op.op === "damage") {
+      applyDamage(sheet, op.n);
+    } else if (op.op === "heal") {
+      applyHealing(sheet, op.n);
+    } else if (op.op === "set" && MUTABLE_FIELDS.has(op.field)) {
+      sheet = normalizeSheet({ ...sheet, [op.field]: op.value });
     }
   }
   return sheet;
 }
 
 // ------------------------------- action-line format
-
-/** Parse the statblock's compact, one-action-per-line editor format. */
 export function parseActionLines(text) {
   const attacks = [];
-  for (const [index, source] of String(text || "").split(/\r?\n/).entries()) {
-    const line = source.trim();
+  for (const [i, src] of String(text || "").split(/\r?\n/).entries()) {
+    const line = src.trim();
     if (!line || line.startsWith("#")) continue;
+    const cols = line.split("|").map((s) => s.trim());
+    const name = cols[0];
+    const kind = String(cols[1] || "attack").toLowerCase();
+    const mod = cols[2] || "";
+    const damage = cols[3] || (kind === "attack" ? "" : mod);
+    const notes = cols.slice(4).join(" | ");
 
-    const columns = line.split("|").map((part) => part.trim());
-    const name = columns[0];
-    const kind = String(columns[1] || "attack").toLowerCase();
-    const modifier = columns[2] || "";
-    const damage = columns[3] || (kind === "attack" ? "" : modifier);
-    const notes = columns.slice(4).join(" | ");
     if (!name || !["attack", "heal", "manual"].includes(kind)) {
-      throw new Error(`Line ${index + 1}: use attack, heal, or manual.`);
+      throw new Error(`Line ${i + 1}: use attack, heal, or manual.`);
     }
-    if (!parseDice(damage)) throw new Error(`Line ${index + 1}: invalid damage dice.`);
+    if (!parseDice(damage)) throw new Error(`Line ${i + 1}: invalid damage dice.`);
 
     let toHit = null;
-    if (kind === "attack" && modifier.toLowerCase() !== "auto") {
-      if (!/^[+-]?\d+$/.test(modifier)) throw new Error(`Line ${index + 1}: enter a hit bonus or "auto".`);
-      toHit = Math.max(-20, Math.min(40, Number.parseInt(modifier, 10)));
+    if (kind === "attack" && mod.toLowerCase() !== "auto") {
+      if (!/^[+-]?\d+$/.test(mod)) throw new Error(`Line ${i + 1}: enter a hit bonus or "auto".`);
+      toHit = clamp(Number.parseInt(mod, 10), -20, 40);
     }
+    if (attacks.length >= 32) throw new Error("A sheet can have at most 32 actions.");
     attacks.push({
       id: `attack-${attacks.length + 1}`,
       name: name.slice(0, 40),
@@ -306,139 +282,105 @@ export function parseActionLines(text) {
       damage: damage.trim(),
       notes: notes.slice(0, 160),
     });
-    if (attacks.length > 32) throw new Error("A sheet can have at most 32 actions.");
   }
   return attacks;
 }
 
 export function formatActionLines(attacks) {
-  return (attacks || []).map((attack) => {
-    const modifier = attack.kind === "attack" ? (attack.toHit === null ? "auto" : formatMod(attack.toHit)) : "";
-    const name = String(attack.name || "Action").replace(/\|/g, "/");
-    const extra = [attack.notes, attack.range ? `Range: ${attack.range}` : ""].filter(Boolean).join("; ");
-    const notes = String(extra).replace(/\|/g, "/");
-    return `${name} | ${attack.kind} | ${modifier} | ${attack.damage} | ${notes}`;
+  return (attacks || []).map((a) => {
+    const mod = a.kind === "attack" ? (a.toHit === null ? "auto" : formatMod(a.toHit)) : "";
+    const name = String(a.name || "Action").replace(/\|/g, "/");
+    const extra = [a.notes, a.range ? `Range: ${a.range}` : ""].filter(Boolean).join("; ").replace(/\|/g, "/");
+    return `${name} | ${a.kind} | ${mod} | ${a.damage} | ${extra}`;
   }).join("\n");
 }
 
 // ------------------------------- pure turn-order model
-
-export const EMPTY_TURN = Object.freeze({ active: false, round: 0, currentId: null });
-
 export function readTurn(metadata) {
-  const turn = metadata?.[TURN_KEY];
-  if (!turn || typeof turn !== "object") return { ...EMPTY_TURN };
+  const t = metadata?.[TURN_KEY];
+  if (!t || typeof t !== "object") return { ...EMPTY_TURN };
   return {
-    active: Boolean(turn.active),
-    round: Math.max(0, Math.min(1_000_000, Math.trunc(Number(turn.round) || 0))),
-    currentId: typeof turn.currentId === "string" ? turn.currentId : null,
+    active: Boolean(t.active),
+    round: clamp(Math.trunc(Number(t.round) || 0), 0, 1_000_000),
+    currentId: typeof t.currentId === "string" ? t.currentId : null,
   };
 }
 
-/** Move through a pre-sorted order and adjust the round when it wraps. */
 export function advance(turn, order, direction = 1) {
   if (!order.length) return { ...EMPTY_TURN };
-  const index = order.findIndex((entry) => entry.id === turn.currentId);
-  if (index < 0) return { active: true, round: Math.max(1, turn.round || 1), currentId: order[0].id };
-
-  let nextIndex = index + direction;
+  const idx = order.findIndex((e) => e.id === turn.currentId);
   let round = Math.max(1, turn.round || 1);
-  if (nextIndex >= order.length) {
-    nextIndex = 0;
+  if (idx < 0) return { active: true, round, currentId: order[0].id };
+  let next = idx + direction;
+  if (next >= order.length) {
+    next = 0;
     round += 1;
-  } else if (nextIndex < 0) {
-    nextIndex = order.length - 1;
+  } else if (next < 0) {
+    next = order.length - 1;
     round = Math.max(1, round - 1);
   }
-  return { active: true, round, currentId: order[nextIndex].id };
+  return { active: true, round, currentId: order[next].id };
 }
 
 // ------------------------------- sheet store
+const newRequestId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
-/** Sheet writes have one authority: the GM client. Players send small ops. */
-
-const APPLIED_KEY = `${ID}/applied`;
-const LEGACY_OPS_KEY = `${SHEET_KEY}/ops`;
-const REMEMBERED_REQUESTS = 32;
-
-function newRequestId() {
-  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
-function sheetItemName(item) {
-  return item.name || item.text?.plainText || "New Character";
-}
-
-/** Called by any UI. A player never races the GM to update a token. */
 export async function mutateSheet(tokenId, ops) {
-  if (typeof tokenId !== "string" || !Array.isArray(ops) || !ops.length) {
-    return { status: "none" };
-  }
+  if (typeof tokenId !== "string" || !Array.isArray(ops) || !ops.length) return { status: "none" };
   const requestId = newRequestId();
-  const role = await OBR.player.getRole().catch(() => "PLAYER");
-  if (role === "GM") return applySheetRequest({ tokenId, ops, requestId });
-
+  if ((await getRole()) === "GM") return applySheetRequest({ tokenId, ops, requestId });
   try {
-    await OBR.broadcast.sendMessage(
-      CHANNEL,
-      { type: "sheet-op", tokenId, ops, requestId },
-      { destination: "REMOTE" }
-    );
+    await OBR.broadcast.sendMessage(CHANNEL, { type: "sheet-op", tokenId, ops, requestId }, { destination: "REMOTE" });
     return { status: "pending" };
   } catch (error) {
     return { status: "error", error };
   }
 }
 
-/** Apply a validated request on the GM's live item, not a UI snapshot. */
 export async function applySheetRequest(request) {
   const { tokenId, ops, requestId } = request || {};
   if (typeof tokenId !== "string" || !Array.isArray(ops) || !ops.length) return { status: "none" };
   const id = typeof requestId === "string" && requestId.length <= 80 ? requestId : newRequestId();
   let found = false;
   let changed = false;
-
   try {
     await OBR.scene.items.updateItems(
       (item) => item.id === tokenId && isImage(item) && !item.attachedTo,
       (drafts) => {
         for (const draft of drafts) {
           found = true;
-          const metadata = draft.metadata || (draft.metadata = {});
-          delete metadata[LEGACY_OPS_KEY];
-          const done = Array.isArray(metadata[APPLIED_KEY]) ? metadata[APPLIED_KEY] : [];
+          const meta = (draft.metadata ||= {});
+          delete meta[LEGACY_OPS_KEY];
+          const done = Array.isArray(meta[APPLIED_KEY]) ? meta[APPLIED_KEY] : [];
           if (done.includes(id)) continue;
-
           let sheet = sheetFromItem(draft);
-          for (const operation of ops) {
-            if (!operation || typeof operation !== "object") continue;
-            if (operation.op === "remove") {
-              delete metadata[SHEET_KEY];
+          for (const op of ops) {
+            if (!op || typeof op !== "object") continue;
+            if (op.op === "remove") {
+              delete meta[SHEET_KEY];
               sheet = null;
               changed = true;
             } else {
-              if (!sheet && operation.op === "replace") sheet = defaultSheet(sheetItemName(draft));
+              if (!sheet && op.op === "replace") sheet = defaultSheet(draft.name || draft.text?.plainText || "New Character");
               if (!sheet) continue;
-              sheet = applySheetOps(sheet, [operation]);
+              sheet = applySheetOps(sheet, [op]);
               changed = true;
             }
           }
-          if (sheet) metadata[SHEET_KEY] = sheet;
-          metadata[APPLIED_KEY] = [...done, id].slice(-REMEMBERED_REQUESTS);
+          if (sheet) meta[SHEET_KEY] = sheet;
+          meta[APPLIED_KEY] = [...done, id].slice(-32);
         }
       }
     );
   } catch (error) {
     return { status: "error", error };
   }
-
-  if (!found) return { status: "none" };
-  return { status: changed ? "applied" : "none" };
+  return { status: found && changed ? "applied" : "none" };
 }
 
 export async function getItem(tokenId) {
   try {
-    const items = await OBR.scene.items.getItems((item) => item.id === tokenId);
+    const items = await OBR.scene.items.getItems((i) => i.id === tokenId);
     return items[0] || null;
   } catch {
     return null;
@@ -446,43 +388,30 @@ export async function getItem(tokenId) {
 }
 
 // ------------------------------- initiative and turns
+export const tokenName = (item, sheet = sheetFromItem(item)) =>
+  sheet?.name || item?.name || item?.text?.plainText || "Unnamed";
 
-/** Initiative and turn order. Initiative lives on tokens; the pointer lives on the scene. */
-
-export function tokenName(item, sheet = sheetFromItem(item)) {
-  return sheet?.name || item?.name || item?.text?.plainText || "Unnamed";
-}
-
-export function isCombatant(item) {
-  return isImage(item) && !item.attachedTo && Number.isFinite(item.metadata?.[INITIATIVE_KEY]?.initiative);
-}
+export const isCombatant = (item) =>
+  isImage(item) && !item.attachedTo && Number.isFinite(item.metadata?.[INITIATIVE_KEY]?.initiative);
 
 export function buildOrder(items, role = "GM") {
   return (items || [])
-    .filter((item) => isCombatant(item) && (role === "GM" || item.visible !== false))
-    .map((item) => {
-      const sheet = sheetFromItem(item);
-      return {
-        id: item.id,
-        name: tokenName(item, sheet),
-        initiative: item.metadata[INITIATIVE_KEY].initiative,
-        hidden: item.visible === false,
-      };
-    })
+    .filter((i) => isCombatant(i) && (role === "GM" || i.visible !== false))
+    .map((i) => ({
+      id: i.id,
+      name: tokenName(i),
+      initiative: i.metadata[INITIATIVE_KEY].initiative,
+      hidden: i.visible === false,
+    }))
     .sort((a, b) => b.initiative - a.initiative || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 }
 
-async function role() {
-  return OBR.player.getRole().catch(() => "PLAYER");
-}
+const idsFrom = (list) => [...new Set((list || []).map((i) => (typeof i === "string" ? i : i?.id)).filter(Boolean))];
 
-function idsFrom(itemsOrIds) {
-  return [...new Set((itemsOrIds || []).map((item) => typeof item === "string" ? item : item?.id).filter(Boolean))];
-}
-
-async function requestInitiative(action, ids) {
+async function requestInitiative(action, itemsOrIds) {
+  const ids = idsFrom(itemsOrIds);
   if (!ids.length) return { status: "none", rolls: [] };
-  if (await role() === "GM") return applyInitiativeRequest({ action, ids });
+  if ((await getRole()) === "GM") return applyInitiativeRequest({ action, ids });
   try {
     await OBR.broadcast.sendMessage(CHANNEL, { type: "initiative-op", action, ids }, { destination: "REMOTE" });
     return { status: "pending", rolls: [] };
@@ -491,38 +420,29 @@ async function requestInitiative(action, ids) {
   }
 }
 
-export function addToInitiative(itemsOrIds) {
-  return requestInitiative("add", idsFrom(itemsOrIds));
-}
+export const addToInitiative = (itemsOrIds) => requestInitiative("add", itemsOrIds);
+export const removeFromInitiative = (itemsOrIds) => requestInitiative("remove", itemsOrIds);
 
-export function removeFromInitiative(itemsOrIds) {
-  return requestInitiative("remove", idsFrom(itemsOrIds));
-}
-
-/** GM-side handler for add/remove requests. Always reads the current scene items. */
 export async function applyInitiativeRequest(request) {
-  if (await role() !== "GM") return { status: "denied", rolls: [] };
+  if ((await getRole()) !== "GM") return { status: "denied", rolls: [] };
   const ids = idsFrom(request?.ids);
   if (!ids.length || !["add", "remove"].includes(request?.action)) return { status: "none", rolls: [] };
-
   const rolls = [];
   await OBR.scene.items.updateItems(
     (item) => ids.includes(item.id),
     (drafts) => {
       for (const draft of drafts) {
-        const metadata = draft.metadata || (draft.metadata = {});
+        const meta = (draft.metadata ||= {});
         if (request.action === "remove") {
-          delete metadata[INITIATIVE_KEY];
-          continue;
+          delete meta[INITIATIVE_KEY];
+        } else if (isImage(draft) && !draft.attachedTo && !meta[INITIATIVE_KEY]) {
+          const sheet = sheetFromItem(draft);
+          const d20 = rollDie(20);
+          const bonus = sheet?.initiativeBonus ?? 0;
+          const total = d20 + bonus;
+          meta[INITIATIVE_KEY] = { initiative: total };
+          rolls.push({ id: draft.id, name: tokenName(draft, sheet), d20, bonus, total });
         }
-        if (!isImage(draft) || draft.attachedTo || metadata[INITIATIVE_KEY]) continue;
-
-        const sheet = sheetFromItem(draft);
-        const d20 = rollDie(20);
-        const bonus = sheet?.initiativeBonus ?? 0;
-        const total = d20 + bonus;
-        metadata[INITIATIVE_KEY] = { initiative: total };
-        rolls.push({ id: draft.id, name: tokenName(draft, sheet), d20, bonus, total });
       }
     }
   );
@@ -530,57 +450,40 @@ export async function applyInitiativeRequest(request) {
 }
 
 export async function applyTurnOp(action) {
-  if (await role() !== "GM") return { status: "denied" };
+  if ((await getRole()) !== "GM") return { status: "denied" };
   const [metadata, items] = await Promise.all([
     OBR.scene.getMetadata(),
-    OBR.scene.items.getItems((item) => Boolean(item.metadata?.[INITIATIVE_KEY])),
+    OBR.scene.items.getItems((i) => Boolean(i.metadata?.[INITIATIVE_KEY])),
   ]);
   const turn = readTurn(metadata);
   const order = buildOrder(items, "GM");
-  let next;
+  const start = () => (order.length ? { active: true, round: 1, currentId: order[0].id } : { ...EMPTY_TURN });
 
-  switch (action) {
-    case "start":
-      next = order.length ? { active: true, round: 1, currentId: order[0].id } : { ...EMPTY_TURN };
-      break;
-    case "next":
-      next = turn.active ? advance(turn, order, 1) : order.length ? { active: true, round: 1, currentId: order[0].id } : { ...EMPTY_TURN };
-      break;
-    case "previous":
-      next = turn.active ? advance(turn, order, -1) : turn;
-      break;
-    case "end":
-      next = { ...EMPTY_TURN };
-      break;
-    default:
-      return { status: "none" };
-  }
+  let next;
+  if (action === "start") next = start();
+  else if (action === "next") next = turn.active ? advance(turn, order, 1) : start();
+  else if (action === "previous") next = turn.active ? advance(turn, order, -1) : turn;
+  else if (action === "end") next = { ...EMPTY_TURN };
+  else return { status: "none" };
 
   await OBR.scene.setMetadata({ [TURN_KEY]: next });
   return { status: "applied", turn: next };
 }
 
-/** Keep an active pointer valid if the GM removes a combatant or deletes its token. */
 export async function repairTurn(items) {
-  if (await role() !== "GM") return;
-  const metadata = await OBR.scene.getMetadata().catch(() => ({}));
-  const turn = readTurn(metadata);
+  if ((await getRole()) !== "GM") return;
+  const turn = readTurn(await OBR.scene.getMetadata().catch(() => ({})));
   if (!turn.active) return;
-
   const order = buildOrder(items, "GM");
   if (!order.length) {
     await OBR.scene.setMetadata({ [TURN_KEY]: { ...EMPTY_TURN } }).catch(() => {});
-  } else if (!order.some((entry) => entry.id === turn.currentId)) {
+  } else if (!order.some((e) => e.id === turn.currentId)) {
     await OBR.scene.setMetadata({ [TURN_KEY]: advance(turn, order, 1) }).catch(() => {});
   }
 }
 
 // ------------------------------- Owlbear context menus
-
-/** The two context-menu actions used by the addon. */
-
 const asset = (path) => new URL(path, import.meta.url).href;
-export const STATBLOCK_URL = asset("../statblock.html");
 
 export async function openStatblock(tokenId, anchorElementId = null) {
   const popover = {
@@ -590,10 +493,12 @@ export async function openStatblock(tokenId, anchorElementId = null) {
     height: 590,
   };
   if (anchorElementId) {
-    popover.anchorElementId = anchorElementId;
-    popover.anchorReference = "ELEMENT";
-    popover.anchorOrigin = { horizontal: "RIGHT", vertical: "TOP" };
-    popover.transformOrigin = { horizontal: "LEFT", vertical: "TOP" };
+    Object.assign(popover, {
+      anchorElementId,
+      anchorReference: "ELEMENT",
+      anchorOrigin: { horizontal: "RIGHT", vertical: "TOP" },
+      transformOrigin: { horizontal: "LEFT", vertical: "TOP" },
+    });
   }
   await OBR.popover.open(popover);
 }
@@ -602,10 +507,6 @@ const tokenFilter = [
   { key: "layer", value: "CHARACTER", coordinator: "||" },
   { key: "layer", value: "MOUNT" },
 ];
-
-function notify(text, variant = "DEFAULT") {
-  OBR.notification.show(text, variant).catch(() => {});
-}
 
 export async function registerContextMenus() {
   await OBR.contextMenu.create({
@@ -623,8 +524,8 @@ export async function registerContextMenus() {
         filter: { max: 1, every: [...tokenFilter, { key: ["metadata", SHEET_KEY], value: undefined }] },
       },
     ],
-    onClick: (context, elementId) => {
-      const token = context.items[0];
+    onClick: (ctx, elementId) => {
+      const token = ctx.items[0];
       if (token) openStatblock(token.id, elementId).catch(() => notify("Could not open the statblock.", "ERROR"));
     },
   });
@@ -644,23 +545,20 @@ export async function registerContextMenus() {
         filter: { every: [...tokenFilter, { key: ["metadata", INITIATIVE_KEY], value: undefined, operator: "!=" }] },
       },
     ],
-    onClick: async (context) => {
-      const items = context.items || [];
+    onClick: async (ctx) => {
+      const items = ctx.items || [];
       if (!items.length) return;
-      const allInOrder = items.every((item) => Boolean(item.metadata?.[INITIATIVE_KEY]));
       try {
-        if (allInOrder) {
-          const result = await removeFromInitiative(items.map((item) => item.id));
-          if (result.status === "pending") notify("Remove request sent to the GM.");
-          else if (result.status === "applied") notify(`Removed ${items.length} from initiative.`);
+        if (items.every((i) => Boolean(i.metadata?.[INITIATIVE_KEY]))) {
+          const res = await removeFromInitiative(items);
+          if (res.status === "pending") notify("Remove request sent to the GM.");
+          else if (res.status === "applied") notify(`Removed ${items.length} from initiative.`);
           else notify("Could not update initiative.", "ERROR");
         } else {
-          const result = await addToInitiative(items.filter((item) => !item.metadata?.[INITIATIVE_KEY]).map((item) => item.id));
-          if (result.status === "pending") notify("Initiative request sent to the GM.");
-          else if (result.rolls?.length) {
-            const summary = result.rolls.map((roll) => `${roll.name} ${roll.total}`).join(", ");
-            notify(`Initiative: ${summary}`, "INFO");
-          } else if (result.status !== "applied") notify("Could not update initiative.", "ERROR");
+          const res = await addToInitiative(items.filter((i) => !i.metadata?.[INITIATIVE_KEY]));
+          if (res.status === "pending") notify("Initiative request sent to the GM.");
+          else if (res.rolls?.length) notify(`Initiative: ${res.rolls.map((r) => `${r.name} ${r.total}`).join(", ")}`, "INFO");
+          else if (res.status !== "applied") notify("Could not update initiative.", "ERROR");
         }
       } catch {
         notify("Could not update initiative.", "ERROR");
@@ -670,326 +568,169 @@ export async function registerContextMenus() {
 }
 
 // ------------------------------- combat panel page
-
 function startPanelPage() {
-  /** Main panel: select a token, resolve a simple attack, or advance initiative. */
-
-  const $ = (id) => document.getElementById(id);
-  const ui = {
-    connection: $("connection"),
-    empty: $("selection-empty"),
-    card: $("selection-card"),
-    name: $("character-name"),
-    meta: $("character-meta"),
-    stats: $("character-stats"),
-    hpFill: $("hp-fill"),
-    hpAmount: $("hp-amount"),
-    attacks: $("attacks"),
-    targeting: $("targeting"),
-    targetingText: $("targeting-text"),
-    acPrompt: $("ac-prompt"),
-    acInput: $("target-ac"),
-    log: $("combat-log"),
-    round: $("turn-round"),
-    current: $("turn-current"),
-    turnList: $("turn-list"),
-  };
-
-  const state = {
-    role: "PLAYER",
-    activeId: null,
-    activeItem: null,
-    sheet: null,
-    order: [],
-    turn: readTurn(null),
-    pendingAttack: null,
-    pendingTarget: null,
-    log: [],
-  };
-
-  let syncing = false;
-  let syncAgain = false;
-
-  function theme() {
-    OBR.theme.getTheme().then((value) => {
-      document.body.classList.toggle("light", value.mode === "LIGHT");
-    }).catch(() => {});
-  }
+  let role = "PLAYER";
+  let token = null;
+  let order = [];
+  let turn = { ...EMPTY_TURN };
+  let pendingAttack = null;
+  let pendingTarget = null;
+  const logs = [];
 
   function setLog(message, kind = "info") {
-    state.log.unshift({ message, kind, time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) });
-    state.log.length = Math.min(state.log.length, 45);
+    const time = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    logs.unshift({ message, kind, time });
+    logs.length = Math.min(logs.length, 45);
     renderLog();
   }
 
   function renderLog() {
-    ui.log.replaceChildren();
-    if (!state.log.length) {
-      ui.log.classList.add("empty");
-      ui.log.textContent = "No rolls yet.";
+    const box = $("combat-log");
+    if (!logs.length) {
+      box.className = "empty";
+      box.textContent = "No rolls yet.";
       return;
     }
-    ui.log.classList.remove("empty");
-    for (const entry of state.log) {
-      const row = document.createElement("div");
-      row.className = `log-entry ${entry.kind}`;
-      const time = document.createElement("span");
-      time.className = "log-time";
-      time.textContent = entry.time;
-      const text = document.createElement("span");
-      text.textContent = entry.message;
-      row.append(time, text);
-      ui.log.append(row);
-    }
-  }
-
-  function stat(label, value) {
-    const chip = document.createElement("span");
-    chip.className = "stat";
-    chip.textContent = `${label} ${value}`;
-    return chip;
-  }
-
-  function healthLabel(sheet) {
-    const ratio = sheet.hp / Math.max(1, sheet.maxHp);
-    if (sheet.hp <= 0) return "Down";
-    if (ratio <= 0.25) return "Critical";
-    if (ratio <= 0.5) return "Bloodied";
-    return sheet.hp < sheet.maxHp ? "Wounded" : "Healthy";
+    box.classList.remove("empty");
+    box.replaceChildren(...logs.map((entry) => {
+      const row = el("div", `log-entry ${entry.kind}`);
+      row.append(el("span", "log-time", entry.time), el("span", "", entry.message));
+      return row;
+    }));
   }
 
   function renderCharacter() {
-    if (!state.activeId) {
-      ui.empty.classList.remove("hidden");
-      ui.card.classList.add("hidden");
+    $("selection-empty").classList.toggle("hidden", Boolean(token));
+    $("selection-card").classList.toggle("hidden", !token);
+    if (!token) return;
+
+    const sheet = sheetFromItem(token);
+    const isPrivate = Boolean(sheet && role !== "GM" && sheet.playersSeeStats === false);
+    const locked = !sheet || isPrivate;
+
+    $("character-name").textContent = tokenName(token, sheet);
+    $("character-meta").textContent = !sheet
+      ? "No statblock yet — edit this token to add one."
+      : isPrivate ? "This statblock is private." : "Token statblock";
+    $("damage-self").disabled = locked;
+    $("heal-self").disabled = locked;
+    $("hp-amount").disabled = locked;
+
+    const stats = $("character-stats");
+    const attacks = $("attacks");
+    const fill = $("hp-fill");
+    stats.replaceChildren();
+    attacks.replaceChildren();
+
+    if (!sheet) {
+      fill.style.width = "0%";
+      attacks.append(el("div", "empty", "No attacks. Use Edit sheet to add a statblock."));
+      return;
+    }
+    if (isPrivate) {
+      const r = sheet.hp / Math.max(1, sheet.maxHp);
+      const label = sheet.hp <= 0 ? "Down" : r <= 0.25 ? "Critical" : r <= 0.5 ? "Bloodied" : r < 1 ? "Wounded" : "Healthy";
+      stats.append(el("span", "stat", `Health ${label}`));
+      fill.style.width = "0%";
+      attacks.append(el("div", "empty", "HP, AC, and actions are hidden by the GM."));
       return;
     }
 
-    ui.empty.classList.add("hidden");
-    ui.card.classList.remove("hidden");
-    ui.name.textContent = tokenName(state.activeItem, state.sheet);
-    ui.stats.replaceChildren();
-    ui.attacks.replaceChildren();
-
-    const hasSheet = Boolean(state.sheet);
-    const privateSheet = hasSheet && state.role !== "GM" && state.sheet.playersSeeStats === false;
-    ui.meta.textContent = !hasSheet ? "No statblock yet — edit this token to add one." : privateSheet ? "This statblock is private." : "Token statblock";
-    $("damage-self").disabled = !hasSheet || privateSheet;
-    $("heal-self").disabled = !hasSheet || privateSheet;
-    ui.hpAmount.disabled = !hasSheet || privateSheet;
-
-    if (!hasSheet) {
-      ui.hpFill.style.width = "0%";
-      const empty = document.createElement("div");
-      empty.className = "empty";
-      empty.textContent = "No attacks. Use Edit sheet to add a statblock.";
-      ui.attacks.append(empty);
-      return;
-    }
-
-    const sheet = state.sheet;
-    if (privateSheet) {
-      ui.stats.append(stat("Health", healthLabel(sheet)));
-      ui.hpFill.style.width = "0%";
-      const hidden = document.createElement("div");
-      hidden.className = "empty";
-      hidden.textContent = "HP, AC, and actions are hidden by the GM.";
-      ui.attacks.append(hidden);
-      return;
-    }
-    ui.stats.append(
-      stat("HP", `${sheet.hp}/${sheet.maxHp}${sheet.tempHp ? ` +${sheet.tempHp} temp` : ""}`),
-      stat("AC", sheet.ac),
-      stat("INIT", formatMod(sheet.initiativeBonus))
+    stats.append(
+      el("span", "stat", `HP ${sheet.hp}/${sheet.maxHp}${sheet.tempHp ? ` +${sheet.tempHp} temp` : ""}`),
+      el("span", "stat", `AC ${sheet.ac}`),
+      el("span", "stat", `INIT ${formatMod(sheet.initiativeBonus)}`)
     );
-    const percent = Math.max(0, Math.min(100, sheet.hp / Math.max(1, sheet.maxHp) * 100));
-    ui.hpFill.style.width = `${percent}%`;
-    ui.hpFill.style.background = percent <= 0 ? "var(--red)" : percent < 25 ? "#f28b45" : "var(--green)";
+
+    const pct = clamp((sheet.hp / Math.max(1, sheet.maxHp)) * 100, 0, 100);
+    fill.style.width = `${pct}%`;
+    fill.style.background = pct <= 0 ? "var(--red)" : pct < 25 ? "#f28b45" : "var(--green)";
 
     if (!sheet.attacks.length) {
-      const empty = document.createElement("div");
-      empty.className = "empty";
-      empty.textContent = "No attacks yet. Use Edit sheet to add an action.";
-      ui.attacks.append(empty);
+      attacks.append(el("div", "empty", "No attacks yet. Use Edit sheet to add an action."));
       return;
     }
 
-    for (const attack of sheet.attacks) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "attack-button";
-      const copy = document.createElement("span");
-      copy.className = "attack-copy";
-      const name = document.createElement("span");
-      name.className = "attack-name";
-      name.textContent = attack.name;
-      const detail = document.createElement("span");
-      detail.className = "attack-detail";
-      detail.textContent = attack.kind === "manual"
-        ? `Manual · ${attack.damage}${attack.notes ? ` · ${attack.notes}` : ""}`
-        : attack.kind === "heal"
-          ? `Heal · ${attack.damage}`
-          : `${attack.toHit === null ? "Auto-hit" : formatMod(attack.toHit)} · ${attack.damage}`;
-      copy.append(name, detail);
-      const kind = document.createElement("span");
-      kind.className = "attack-kind";
-      kind.textContent = attack.kind;
-      button.append(copy, kind);
-      button.addEventListener("click", () => {
-        if (attack.kind === "manual") {
-          setLog(`${attack.name}: ${attack.notes || "Resolve this action manually."}`, "info");
-        } else {
-          beginTargeting(attack);
-        }
+    for (const atk of sheet.attacks) {
+      const btn = el("button", "attack-button");
+      btn.type = "button";
+      const copy = el("span", "attack-copy");
+      const detail = atk.kind === "manual"
+        ? `Manual · ${atk.damage}${atk.notes ? ` · ${atk.notes}` : ""}`
+        : atk.kind === "heal"
+          ? `Heal · ${atk.damage}`
+          : `${atk.toHit === null ? "Auto-hit" : formatMod(atk.toHit)} · ${atk.damage}`;
+      copy.append(el("span", "attack-name", atk.name), el("span", "attack-detail", detail));
+      btn.append(copy, el("span", "attack-kind", atk.kind));
+      btn.addEventListener("click", () => {
+        if (atk.kind === "manual") setLog(`${atk.name}: ${atk.notes || "Resolve this action manually."}`, "info");
+        else beginTargeting(atk, sheet);
       });
-      ui.attacks.append(button);
+      attacks.append(btn);
     }
   }
 
   function renderTurns() {
-    const gm = state.role === "GM";
-    const current = state.order.find((entry) => entry.id === state.turn.currentId);
-    ui.round.textContent = state.turn.active ? `Round ${state.turn.round}` : "No combat running";
-    ui.current.textContent = state.turn.active
+    const gm = role === "GM";
+    const current = order.find((e) => e.id === turn.currentId);
+    $("turn-round").textContent = turn.active ? `Round ${turn.round}` : "No combat running";
+    $("turn-current").textContent = turn.active
       ? (current ? `${current.name}'s turn` : "The active token is not visible here.")
-      : state.order.length ? `${state.order.length} combatant${state.order.length === 1 ? "" : "s"} in order` : "Add tokens, then start.";
+      : order.length ? `${order.length} combatant${order.length === 1 ? "" : "s"} in order` : "Add tokens, then start.";
 
-    $("start-combat").disabled = !gm || !state.order.length || state.turn.active;
-    $("previous-turn").disabled = !gm || !state.turn.active;
-    $("next-turn").disabled = !gm || !state.order.length || !state.turn.active;
-    $("end-combat").disabled = !gm || !state.turn.active;
-    $("clear-order").disabled = !gm || !state.order.length;
+    $("start-combat").disabled = !gm || !order.length || turn.active;
+    $("previous-turn").disabled = !gm || !turn.active;
+    $("next-turn").disabled = !gm || !order.length || !turn.active;
+    $("end-combat").disabled = !gm || !turn.active;
+    $("clear-order").disabled = !gm || !order.length;
 
-    ui.turnList.replaceChildren();
-    if (!state.order.length) {
-      ui.turnList.classList.add("empty");
-      ui.turnList.textContent = "No combatants yet.";
+    const list = $("turn-list");
+    if (!order.length) {
+      list.className = "empty";
+      list.textContent = "No combatants yet.";
       return;
     }
-    ui.turnList.classList.remove("empty");
-    state.order.forEach((entry, index) => {
-      const row = document.createElement("div");
-      row.className = `turn-row${state.turn.active && state.turn.currentId === entry.id ? " active" : ""}`;
-      const number = document.createElement("span");
-      number.className = "turn-number";
-      number.textContent = String(index + 1);
-      const name = document.createElement("span");
-      name.className = "turn-name";
-      name.textContent = entry.name + (entry.hidden && gm ? " (hidden)" : "");
-      if (state.turn.active && state.turn.currentId === entry.id) {
-        const currentLabel = document.createElement("span");
-        currentLabel.className = "turn-current";
-        currentLabel.textContent = "Now";
-        name.append(currentLabel);
-      }
-      const initiative = document.createElement("span");
-      initiative.className = "turn-initiative";
-      initiative.textContent = String(entry.initiative);
-      row.append(number, name, initiative);
-      ui.turnList.append(row);
-    });
+    list.classList.remove("empty");
+    list.replaceChildren(...order.map((entry, idx) => {
+      const active = turn.active && turn.currentId === entry.id;
+      const row = el("div", `turn-row${active ? " active" : ""}`);
+      const name = el("span", "turn-name", entry.name + (entry.hidden && gm ? " (hidden)" : ""));
+      if (active) name.append(el("span", "turn-current", "Now"));
+      row.append(el("span", "turn-number", String(idx + 1)), name, el("span", "turn-initiative", String(entry.initiative)));
+      return row;
+    }));
   }
 
-  function refreshSelectionFrom(items, selection) {
-    const selected = items.filter((item) => selection.includes(item.id) && isImage(item) && !item.attachedTo);
-    if (state.pendingAttack && selected.length === 1 && selected[0].id !== state.pendingAttack.attackerId) {
-      const target = selected[0];
-      const pending = state.pendingAttack;
-      state.pendingAttack = null;
-      ui.targeting.classList.add("hidden");
-      state.activeId = target.id;
-      state.activeItem = target;
-      state.sheet = sheetFromItem(target);
-      renderCharacter();
-      resolveAttack(pending, target).catch(() => setLog("Could not resolve that action.", "miss"));
-      return;
-    }
-
-    if (selected.length === 1) {
-      state.activeId = selected[0].id;
-      state.activeItem = selected[0];
-      state.sheet = sheetFromItem(selected[0]);
-    } else if (selection.length === 0) {
-      state.activeId = null;
-      state.activeItem = null;
-      state.sheet = null;
-    } else {
-      state.activeId = null;
-      state.activeItem = null;
-      state.sheet = null;
-    }
-    renderCharacter();
-  }
-
-  async function refreshScene() {
-    if (syncing) {
-      syncAgain = true;
-      return;
-    }
-    syncing = true;
-    do {
-      syncAgain = false;
-      try {
-        if (!(await OBR.scene.isReady())) continue;
-        const [items, selection] = await Promise.all([
-          OBR.scene.items.getItems(() => true),
-          OBR.player.getSelection().catch(() => []),
-        ]);
-        state.order = buildOrder(items, state.role);
-        refreshSelectionFrom(items, selection || []);
-        renderTurns();
-      } catch {
-        // A scene can change while a pass is running; the next event retries.
-      }
-    } while (syncAgain);
-    syncing = false;
-  }
-
-  function beginTargeting(attack) {
-    if (!state.activeId || !state.sheet) {
-      setLog("Select a token with a statblock first.");
-      return;
-    }
-    if (state.pendingAttack || state.pendingTarget) {
-      setLog("Finish or cancel the current target selection first.");
-      return;
-    }
-    state.pendingAttack = {
-      attack,
-      attackerId: state.activeId,
-      attackerName: state.sheet.name,
-    };
-    ui.targetingText.textContent = `Choose a target for ${attack.name}.`;
-    ui.targeting.classList.remove("hidden");
-    ui.acPrompt.classList.add("hidden");
+  function beginTargeting(attack, sheet) {
+    if (!token || !sheet) return setLog("Select a token with a statblock first.");
+    if (pendingAttack || pendingTarget) return setLog("Finish or cancel the current target selection first.");
+    pendingAttack = { attack, attackerId: token.id, attackerName: sheet.name };
+    $("targeting-text").textContent = `Choose a target for ${attack.name}.`;
+    $("targeting").classList.remove("hidden");
+    $("ac-prompt").classList.add("hidden");
   }
 
   function cancelTargeting() {
-    state.pendingAttack = null;
-    state.pendingTarget = null;
-    ui.targeting.classList.add("hidden");
-    ui.acPrompt.classList.add("hidden");
+    pendingAttack = null;
+    pendingTarget = null;
+    $("targeting").classList.add("hidden");
+    $("ac-prompt").classList.add("hidden");
   }
 
-  function broadcastCombat(event) {
-    OBR.broadcast.sendMessage(CHANNEL, { type: "combat-event", event }, { destination: "ALL" }).catch(() => {});
-  }
-
-  function hpUpdateText(result) {
-    if (result?.status === "applied") return "HP updated";
-    if (result?.status === "pending") return "sent to GM";
-    if (result?.status === "error") return "HP update failed";
-    return "HP unchanged";
-  }
+  const hpStatus = (res) =>
+    res?.status === "applied" ? "HP updated" :
+    res?.status === "pending" ? "sent to GM" :
+    res?.status === "error" ? "HP update failed" : "HP unchanged";
 
   async function resolveAttack(pending, target, acOverride = null) {
-    const attack = pending.attack;
+    const { attack, attackerName } = pending;
     const sheet = sheetFromItem(target);
     const targetName = tokenName(target, sheet);
+
     if (!sheet && acOverride === null && attack.kind === "attack" && attack.toHit !== null) {
-      state.pendingTarget = { pending, target };
+      pendingTarget = { pending, target };
       $("target-ac").value = "10";
-      ui.acPrompt.classList.remove("hidden");
+      $("ac-prompt").classList.remove("hidden");
       return;
     }
 
@@ -997,154 +738,158 @@ function startPanelPage() {
     let rollText = "";
     let amount = 0;
     let damageText = "";
+
     if (attack.kind === "heal") {
       const roll = rollDamage(attack.damage);
       amount = roll.total;
       damageText = `${roll.detail} = ${amount} healing`;
     } else {
       const ac = acOverride ?? sheet?.ac ?? 10;
-      const acLabel = state.role !== "GM" && sheet?.playersSeeStats === false ? "hidden" : String(ac);
-      let critical = false;
+      const acLabel = role !== "GM" && sheet?.playersSeeStats === false ? "hidden" : String(ac);
+      let crit = false;
       let hit = true;
       if (attack.toHit !== null) {
         const roll = rollD20();
         const total = roll.kept + attack.toHit;
-        critical = roll.kept === 20;
+        crit = roll.kept === 20;
         const fumble = roll.kept === 1;
-        hit = critical || (!fumble && total >= ac);
-        outcome = critical ? "crit" : fumble ? "fumble" : hit ? "hit" : "miss";
+        hit = crit || (!fumble && total >= ac);
+        outcome = crit ? "crit" : fumble ? "fumble" : hit ? "hit" : "miss";
         rollText = `d20 ${roll.kept} ${formatMod(attack.toHit)} = ${total} vs AC ${acLabel}`;
       } else {
         rollText = sheet ? `Auto-hit vs AC ${acLabel}` : "Auto-hit";
       }
       if (hit) {
-        const roll = rollDamage(attack.damage, critical);
+        const roll = rollDamage(attack.damage, crit);
         amount = roll.total;
         damageText = `${roll.detail} = ${amount} damage`;
       }
     }
 
-    let update = { status: "none" };
-    if (sheet && amount > 0) {
-      update = await mutateSheet(target.id, [{ op: attack.kind === "heal" ? "heal" : "damage", n: amount }]);
-    }
-    const action = attack.kind === "heal" ? "heal" : outcome === "crit" ? "crit" : outcome === "fumble" ? "fumble" : outcome === "miss" ? "miss" : "hit";
-    const details = [rollText, damageText, sheet ? hpUpdateText(update) : "No statblock; adjust HP manually."].filter(Boolean).join(" · ");
-    setLog(`${pending.attackerName} — ${attack.name} → ${targetName}: ${outcome.toUpperCase()}${details ? ` · ${details}` : ""}`, action);
-    broadcastCombat({
-      outcome: action,
-      attackerName: pending.attackerName,
-      targetName,
-      attackName: attack.name,
-      amount,
-    });
+    const update = sheet && amount > 0
+      ? await mutateSheet(target.id, [{ op: attack.kind === "heal" ? "heal" : "damage", n: amount }])
+      : { status: "none" };
+
+    const action = attack.kind === "heal" ? "heal" : outcome;
+    const details = [rollText, damageText, sheet ? hpStatus(update) : "No statblock; adjust HP manually."].filter(Boolean).join(" · ");
+    setLog(`${attackerName} — ${attack.name} → ${targetName}: ${outcome.toUpperCase()}${details ? ` · ${details}` : ""}`, action);
+
+    OBR.broadcast.sendMessage(CHANNEL, {
+      type: "combat-event",
+      event: { outcome: action, attackerName, targetName, attackName: attack.name, amount },
+    }, { destination: "ALL" }).catch(() => {});
   }
 
   async function applyAcPrompt() {
-    const pending = state.pendingTarget;
-    state.pendingTarget = null;
-    ui.acPrompt.classList.add("hidden");
-    if (!pending) return;
-    const ac = Math.max(0, Math.min(60, Number.parseInt(ui.acInput.value, 10) || 0));
-    await resolveAttack(pending.pending, pending.target, ac);
+    const next = pendingTarget;
+    pendingTarget = null;
+    $("ac-prompt").classList.add("hidden");
+    if (next) await resolveAttack(next.pending, next.target, clamp(Number.parseInt($("target-ac").value, 10) || 0, 0, 60));
   }
 
-  async function changeOwnHp(kind) {
-    if (!state.activeId || !state.sheet) return;
-    const amount = Math.max(0, Number.parseInt(ui.hpAmount.value, 10) || 0);
-    if (!amount) return;
-    const result = await mutateSheet(state.activeId, [{ op: kind, n: amount }]);
-    setLog(`${kind === "damage" ? "Damage" : "Heal"} ${amount} on ${state.sheet.name} · ${hpUpdateText(result)}`, kind === "damage" ? "miss" : "heal");
+  async function changeOwnHp(op) {
+    const sheet = sheetFromItem(token);
+    const n = Math.max(0, Number.parseInt($("hp-amount").value, 10) || 0);
+    if (!token || !sheet || !n) return;
+    const res = await mutateSheet(token.id, [{ op, n }]);
+    setLog(`${op === "damage" ? "Damage" : "Heal"} ${n} on ${sheet.name} · ${hpStatus(res)}`, op === "damage" ? "miss" : "heal");
   }
 
-  function connectTabs() {
-    document.querySelectorAll(".tab-button").forEach((button) => {
-      button.addEventListener("click", () => {
-        document.querySelectorAll(".tab-button").forEach((tab) => tab.classList.toggle("active", tab === button));
-        document.querySelectorAll(".tab").forEach((tab) => tab.classList.toggle("active", tab.id === `tab-${button.dataset.tab}`));
-      });
-    });
+  async function refreshScene() {
+    try {
+      if (!(await OBR.scene.isReady())) return;
+      const [items, selection = []] = await Promise.all([
+        OBR.scene.items.getItems(() => true),
+        OBR.player.getSelection().catch(() => []),
+      ]);
+      order = buildOrder(items, role);
+      const selected = items.filter((i) => selection.includes(i.id) && isImage(i) && !i.attachedTo);
+      const picked = selected.length === 1 ? selected[0] : null;
+
+      if (pendingAttack && picked && picked.id !== pendingAttack.attackerId) {
+        const atk = pendingAttack;
+        pendingAttack = null;
+        $("targeting").classList.add("hidden");
+        token = picked;
+        renderCharacter();
+        resolveAttack(atk, picked).catch(() => setLog("Could not resolve that action.", "miss"));
+      } else {
+        token = picked;
+        renderCharacter();
+      }
+      renderTurns();
+    } catch {}
   }
 
   async function addSelected() {
-    const selection = await OBR.player.getSelection().catch(() => []);
-    const selected = await OBR.scene.items.getItems((item) => selection.includes(item.id) && isImage(item) && !item.attachedTo);
-    if (!selected.length) {
-      setLog("Select one or more tokens on the map first.");
-      return;
-    }
-    const result = await addToInitiative(selected.map((item) => item.id));
-    if (result.status === "pending") {
-      setLog("Initiative request sent to the GM.");
-    } else if (result.status === "error") {
-      setLog("Could not update initiative.", "miss");
-    } else if (result.rolls?.length) {
-      for (const roll of result.rolls) {
-        setLog(`${roll.name}: initiative ${roll.total} (d20 ${roll.d20} ${formatMod(roll.bonus)})`);
-      }
-    } else {
-      setLog("No new combatants were added.");
-    }
-  }
-
-  async function clearOrder() {
-    if (state.role !== "GM") return;
-    await applyTurnOp("end");
-    const ids = state.order.map((entry) => entry.id);
-    if (ids.length) await removeFromInitiative(ids);
-    setLog("Initiative cleared.");
-  }
-
-  function connectTurnControls() {
-    $("add-selected").addEventListener("click", () => addSelected().catch(() => setLog("Could not add selected tokens.")));
-    $("start-combat").addEventListener("click", () => applyTurnOp("start").catch(() => setLog("Could not start combat.")));
-    $("previous-turn").addEventListener("click", () => applyTurnOp("previous").catch(() => setLog("Could not change turns.")));
-    $("next-turn").addEventListener("click", () => applyTurnOp("next").catch(() => setLog("Could not change turns.")));
-    $("end-combat").addEventListener("click", () => applyTurnOp("end").catch(() => setLog("Could not end combat.")));
-    $("clear-order").addEventListener("click", () => clearOrder().catch(() => setLog("Could not clear initiative.")));
+    const sel = await OBR.player.getSelection().catch(() => []);
+    const items = await OBR.scene.items.getItems((i) => sel.includes(i.id) && isImage(i) && !i.attachedTo);
+    if (!items.length) return setLog("Select one or more tokens on the map first.");
+    const res = await addToInitiative(items);
+    if (res.status === "pending") setLog("Initiative request sent to the GM.");
+    else if (res.status === "error") setLog("Could not update initiative.", "miss");
+    else if (res.rolls?.length) res.rolls.forEach((r) => setLog(`${r.name}: initiative ${r.total} (d20 ${r.d20} ${formatMod(r.bonus)})`));
+    else setLog("No new combatants were added.");
   }
 
   OBR.onReady(async () => {
-    state.role = await OBR.player.getRole().catch(() => "PLAYER");
-    state.turn = readTurn(await OBR.scene.getMetadata().catch(() => ({})));
-    ui.connection.textContent = state.role === "GM" ? "GM" : "Connected";
-    ui.connection.classList.add("ready");
-    theme();
-    OBR.theme.onChange(theme);
+    role = await getRole();
+    turn = readTurn(await OBR.scene.getMetadata().catch(() => ({})));
+    $("connection").textContent = role === "GM" ? "GM" : "Connected";
+    $("connection").classList.add("ready");
+    syncTheme();
+    OBR.theme.onChange(syncTheme);
 
     $("edit-sheet").addEventListener("click", () => {
-      if (state.activeId) openStatblock(state.activeId).catch(() => setLog("Could not open the statblock."));
+      if (token) openStatblock(token.id).catch(() => setLog("Could not open the statblock."));
     });
     $("damage-self").addEventListener("click", () => changeOwnHp("damage").catch(() => setLog("Could not update HP.")));
     $("heal-self").addEventListener("click", () => changeOwnHp("heal").catch(() => setLog("Could not update HP.")));
     $("cancel-target").addEventListener("click", cancelTargeting);
     $("confirm-ac").addEventListener("click", () => applyAcPrompt().catch(() => setLog("Could not resolve that attack.")));
-    $("target-ac").addEventListener("keydown", (event) => {
-      if (event.key === "Enter") applyAcPrompt().catch(() => {});
-    });
-    connectTabs();
-    connectTurnControls();
+    $("target-ac").addEventListener("keydown", (e) => e.key === "Enter" && applyAcPrompt().catch(() => {}));
 
-    OBR.player.onChange((player) => {
-      state.role = player.role || state.role;
-      ui.connection.textContent = state.role === "GM" ? "GM" : "Connected";
-      refreshScene().catch(() => {});
+    document.querySelectorAll(".tab-button").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".tab-button").forEach((b) => b.classList.toggle("active", b === btn));
+        document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.id === `tab-${btn.dataset.tab}`));
+      });
     });
-    OBR.scene.items.onChange(() => refreshScene().catch(() => {}));
-    OBR.scene.onMetadataChange((metadata) => {
-      state.turn = readTurn(metadata);
+
+    $("add-selected").addEventListener("click", () => addSelected().catch(() => setLog("Could not add selected tokens.")));
+    $("start-combat").addEventListener("click", () => applyTurnOp("start").catch(() => setLog("Could not start combat.")));
+    $("previous-turn").addEventListener("click", () => applyTurnOp("previous").catch(() => setLog("Could not change turns.")));
+    $("next-turn").addEventListener("click", () => applyTurnOp("next").catch(() => setLog("Could not change turns.")));
+    $("end-combat").addEventListener("click", () => applyTurnOp("end").catch(() => setLog("Could not end combat.")));
+    $("clear-order").addEventListener("click", async () => {
+      if (role !== "GM") return;
+      try {
+        await applyTurnOp("end");
+        if (order.length) await removeFromInitiative(order);
+        setLog("Initiative cleared.");
+      } catch {
+        setLog("Could not clear initiative.");
+      }
+    });
+
+    OBR.player.onChange((p) => {
+      role = p.role || role;
+      $("connection").textContent = role === "GM" ? "GM" : "Connected";
+      refreshScene();
+    });
+    OBR.scene.items.onChange(refreshScene);
+    OBR.scene.onMetadataChange((meta) => {
+      turn = readTurn(meta);
       renderTurns();
     });
     OBR.scene.onReadyChange(async (ready) => {
       if (ready) {
-        state.turn = readTurn(await OBR.scene.getMetadata().catch(() => ({})));
+        turn = readTurn(await OBR.scene.getMetadata().catch(() => ({})));
         await refreshScene();
       } else {
-        state.activeId = null;
-        state.activeItem = null;
-        state.sheet = null;
-        state.order = [];
-        state.turn = readTurn(null);
+        token = null;
+        order = [];
+        turn = { ...EMPTY_TURN };
         cancelTargeting();
         renderCharacter();
         renderTurns();
@@ -1154,35 +899,31 @@ function startPanelPage() {
     renderLog();
     await refreshScene();
   });
-
 }
 
 // ------------------------------- statblock editor page
-
 function startEditorPage() {
-  /** A deliberately small editor: token stats plus one text list of actions. */
-
-  const $ = (id) => document.getElementById(id);
   const tokenId = new URLSearchParams(location.search).get("token");
-  const fields = ["sheet-name", "sheet-hp", "sheet-max-hp", "sheet-temp-hp", "sheet-ac", "sheet-initiative", "sheet-public", "sheet-attacks"];
+  const controlIds = [
+    "sheet-name", "sheet-hp", "sheet-max-hp", "sheet-temp-hp", "sheet-ac",
+    "sheet-initiative", "sheet-public", "sheet-attacks", "save-sheet", "remove-sheet",
+  ];
   let originalSheet = null;
   let hadSheet = false;
 
-  function setStatus(message, type = "") {
-    const status = $("editor-status");
-    status.textContent = message;
-    status.className = `status ${type}`;
-  }
+  const setStatus = (msg, type = "") => {
+    const s = $("editor-status");
+    s.textContent = msg;
+    s.className = `status ${type}`;
+  };
+  const disableEditor = () => controlIds.forEach((id) => { $(id).disabled = true; });
+  const close = () => OBR.popover.close(STATBLOCK_POPOVER_ID).catch(() => {});
 
-  function disableEditor() {
-    [...fields, "save-sheet", "remove-sheet"].forEach((id) => { $(id).disabled = true; });
-  }
-
-  function readNumber(id, label, fallback, min, max) {
+  function readNum(id, label, fallback, min, max) {
     const raw = $(id).value.trim();
     if (!raw) return fallback;
     if (!/^-?\d+$/.test(raw)) throw new Error(`${label} must be a whole number.`);
-    return Math.max(min, Math.min(max, Number.parseInt(raw, 10)));
+    return clamp(Number.parseInt(raw, 10), min, max);
   }
 
   function showSheet(sheet, exists) {
@@ -1199,182 +940,144 @@ function startEditorPage() {
     document.title = `${sheet.name} — Statblock`;
   }
 
-  function same(a, b) {
-    return JSON.stringify(a) === JSON.stringify(b);
-  }
-
   async function save() {
     try {
       const name = $("sheet-name").value.trim();
       if (!name) throw new Error("Enter a name for this token.");
-      const maxHp = readNumber("sheet-max-hp", "Max HP", 10, 1, 9999);
+      const maxHp = readNum("sheet-max-hp", "Max HP", 10, 1, 9999);
+      const pub = $("sheet-public").checked;
       const sheet = normalizeSheet({
         name,
-        hp: readNumber("sheet-hp", "Current HP", maxHp, 0, 9999),
+        hp: readNum("sheet-hp", "Current HP", maxHp, 0, 9999),
         maxHp,
-        tempHp: readNumber("sheet-temp-hp", "Temp HP", 0, 0, 999),
-        ac: readNumber("sheet-ac", "AC", 10, 0, 60),
-        initiativeBonus: readNumber("sheet-initiative", "Initiative bonus", 0, -20, 20),
-        playersSeeStats: $("sheet-public").checked,
-        playersSeeHpBar: $("sheet-public").checked,
+        tempHp: readNum("sheet-temp-hp", "Temp HP", 0, 0, 999),
+        ac: readNum("sheet-ac", "AC", 10, 0, 60),
+        initiativeBonus: readNum("sheet-initiative", "Initiative bonus", 0, -20, 20),
+        playersSeeStats: pub,
+        playersSeeHpBar: pub,
         attacks: parseActionLines($("sheet-attacks").value),
       });
 
       const ops = hadSheet ? [] : [{ op: "replace", sheet }];
       if (hadSheet) {
-        // Send only changed fields. An HP hit that lands while this form is open
-        // will not be overwritten when the user edits an unrelated field.
-        for (const field of ["name", "maxHp", "hp", "tempHp", "ac", "initiativeBonus", "playersSeeStats", "playersSeeHpBar"]) {
-          if (!same(sheet[field], originalSheet[field])) ops.push({ op: "set", field, value: sheet[field] });
+        for (const f of ["name", "maxHp", "hp", "tempHp", "ac", "initiativeBonus", "playersSeeStats", "playersSeeHpBar"]) {
+          if (sheet[f] !== originalSheet[f]) ops.push({ op: "set", field: f, value: sheet[f] });
         }
         if (formatActionLines(sheet.attacks) !== formatActionLines(originalSheet.attacks)) {
           ops.push({ op: "set", field: "attacks", value: sheet.attacks });
         }
       }
-      if (!ops.length) {
-        setStatus("No changes.", "ok");
-        return;
-      }
+      if (!ops.length) return setStatus("No changes.", "ok");
 
-      const result = await mutateSheet(tokenId, ops);
-      if (result.status === "applied") {
+      const res = await mutateSheet(tokenId, ops);
+      if (res.status === "applied") {
         originalSheet = sheet;
         hadSheet = true;
         setStatus("Saved.", "ok");
-      } else if (result.status === "pending") {
+      } else if (res.status === "pending") {
         setStatus("Sent to the GM. The scene will update when applied.", "warn");
       } else {
-        setStatus(result.error ? "Could not save this statblock." : "No token was updated.", "error");
+        setStatus(res.error ? "Could not save this statblock." : "No token was updated.", "error");
       }
-    } catch (error) {
-      setStatus(error.message || "Could not save this statblock.", "error");
+    } catch (err) {
+      setStatus(err.message || "Could not save this statblock.", "error");
     }
   }
 
   async function remove() {
-    const result = await mutateSheet(tokenId, [{ op: "remove" }]);
-    if (result.status === "applied") {
+    const res = await mutateSheet(tokenId, [{ op: "remove" }]);
+    if (res.status === "applied") {
       originalSheet = null;
       hadSheet = false;
       setStatus("Statblock removed.", "ok");
-    } else if (result.status === "pending") setStatus("Remove request sent to the GM.", "warn");
-    else setStatus("Could not remove this statblock.", "error");
-  }
-
-  function close() {
-    OBR.popover.close(STATBLOCK_POPOVER_ID).catch(() => {});
-  }
-
-  async function applyTheme() {
-    const value = await OBR.theme.getTheme().catch(() => null);
-    if (value) document.body.classList.toggle("light", value.mode === "LIGHT");
+    } else if (res.status === "pending") {
+      setStatus("Remove request sent to the GM.", "warn");
+    } else {
+      setStatus("Could not remove this statblock.", "error");
+    }
   }
 
   OBR.onReady(async () => {
-    $("save-sheet").addEventListener("click", () => save());
+    $("save-sheet").addEventListener("click", save);
     $("remove-sheet").addEventListener("click", () => remove().catch(() => setStatus("Could not remove this statblock.", "error")));
     $("close-editor").addEventListener("click", close);
-    document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") close();
-      if ((event.ctrlKey || event.metaKey) && event.key === "Enter") save();
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") close();
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") save();
     });
-    OBR.theme.onChange(() => applyTheme());
-    await applyTheme();
+    OBR.theme.onChange(syncTheme);
+    await syncTheme();
 
     if (!tokenId) {
       setStatus("No token was supplied.", "error");
-      disableEditor();
-      return;
+      return disableEditor();
     }
     const item = await getItem(tokenId);
     if (!item) {
       setStatus("Token not found in this scene.", "error");
-      disableEditor();
-      return;
+      return disableEditor();
     }
     const sheet = sheetFromItem(item);
-    const role = await OBR.player.getRole().catch(() => "PLAYER");
+    const role = await getRole();
     if (sheet && sheet.playersSeeStats === false && role !== "GM") {
       setStatus("This statblock is private. Ask the GM to edit it.", "warn");
-      disableEditor();
-      return;
+      return disableEditor();
     }
     const fresh = defaultSheet(item.name || item.text?.plainText);
     if (role === "GM") fresh.playersSeeStats = false;
     showSheet(sheet || fresh, Boolean(sheet));
   });
-
 }
 
 // ------------------------------- persistent background page
-
 function startBackgroundPage() {
-  /** Persistent background: register menus and apply requests with GM permission. */
-
   let role = "PLAYER";
 
-  function showCombatEvent(event) {
-    if (!event || typeof event !== "object") return;
-    const attacker = event.attackerName || "Someone";
-    const target = event.targetName || "a target";
-    const attack = event.attackName ? ` (${event.attackName})` : "";
-    const amount = Number(event.amount) > 0 ? ` — ${event.amount}` : "";
-    let message;
-
-    switch (event.outcome) {
-      case "crit": message = `${attacker} scores a critical hit on ${target}${attack}${amount}!`; break;
-      case "hit": message = `${attacker} hits ${target}${attack}${amount}.`; break;
-      case "miss": message = `${attacker} misses ${target}${attack}.`; break;
-      case "fumble": message = `${attacker} rolls a natural 1${attack}.`; break;
-      case "heal": message = `${attacker} heals ${target}${amount}.`; break;
-      default: return;
-    }
-    OBR.notification.show(message, event.outcome === "crit" || event.outcome === "heal" ? "SUCCESS" : "INFO").catch(() => {});
-  }
-
-  async function handleMessage(data) {
-    if (!data || typeof data !== "object") return;
-    if (data.type === "combat-event") {
-      showCombatEvent(data.event);
-      return;
-    }
-    if (role !== "GM") return;
-
-    switch (data.type) {
-      case "sheet-op":
-        await applySheetRequest(data);
-        break;
-      case "initiative-op":
-        await applyInitiativeRequest(data);
-        break;
-      default:
-        break;
+  function showCombatEvent(ev) {
+    if (!ev || typeof ev !== "object") return;
+    const who = ev.attackerName || "Someone";
+    const tgt = ev.targetName || "a target";
+    const atk = ev.attackName ? ` (${ev.attackName})` : "";
+    const amt = Number(ev.amount) > 0 ? ` — ${ev.amount}` : "";
+    const messages = {
+      crit: `${who} scores a critical hit on ${tgt}${atk}${amt}!`,
+      hit: `${who} hits ${tgt}${atk}${amt}.`,
+      miss: `${who} misses ${tgt}${atk}.`,
+      fumble: `${who} rolls a natural 1${atk}.`,
+      heal: `${who} heals ${tgt}${amt}.`,
+    };
+    if (messages[ev.outcome]) {
+      notify(messages[ev.outcome], ev.outcome === "crit" || ev.outcome === "heal" ? "SUCCESS" : "INFO");
     }
   }
 
   async function removeOldOverlays() {
     try {
       const key = `${ID}/overlay`;
-      const items = await OBR.scene.local.getItems((item) => typeof item.metadata?.[key] === "string");
-      if (items.length) await OBR.scene.local.deleteItems(items.map((item) => item.id));
-    } catch {
-      // Local overlays were optional; their absence is not an error.
-    }
+      const items = await OBR.scene.local.getItems((i) => typeof i.metadata?.[key] === "string");
+      if (items.length) await OBR.scene.local.deleteItems(items.map((i) => i.id));
+    } catch {}
   }
 
+  const syncGmTurn = () => {
+    if (role === "GM") OBR.scene.items.getItems(() => true).then(repairTurn).catch(() => {});
+  };
+
   OBR.onReady(async () => {
-    role = await OBR.player.getRole().catch(() => "PLAYER");
+    role = await getRole();
     await removeOldOverlays();
     await registerContextMenus().catch(() => {});
 
-    OBR.broadcast.onMessage(CHANNEL, (message) => {
-      handleMessage(message.data).catch(() => {});
+    OBR.broadcast.onMessage(CHANNEL, ({ data }) => {
+      if (!data || typeof data !== "object") return;
+      if (data.type === "combat-event") showCombatEvent(data.event);
+      else if (role === "GM" && data.type === "sheet-op") applySheetRequest(data).catch(() => {});
+      else if (role === "GM" && data.type === "initiative-op") applyInitiativeRequest(data).catch(() => {});
     });
-    OBR.player.onChange((player) => {
-      role = player.role || "PLAYER";
-      if (role === "GM") {
-        OBR.scene.items.getItems(() => true).then((items) => repairTurn(items)).catch(() => {});
-      }
+
+    OBR.player.onChange((p) => {
+      role = p.role || "PLAYER";
+      syncGmTurn();
     });
     OBR.scene.items.onChange((items) => {
       if (role === "GM") repairTurn(items).catch(() => {});
@@ -1382,24 +1085,14 @@ function startBackgroundPage() {
     OBR.scene.onReadyChange((ready) => {
       if (!ready) return;
       removeOldOverlays();
-      if (role !== "GM") return;
-      OBR.scene.items.getItems(() => true).then((items) => repairTurn(items)).catch(() => {});
+      syncGmTurn();
     });
-
-    if (role === "GM" && await OBR.scene.isReady().catch(() => false)) {
-      const items = await OBR.scene.items.getItems(() => true).catch(() => []);
-      await repairTurn(items);
-    }
+    if (role === "GM" && (await OBR.scene.isReady().catch(() => false))) syncGmTurn();
   });
-
 }
 
-// Run just the entry point belonging to this Owlbear page.
+// ------------------------------- bootstrap
 if (OBR && typeof document !== "undefined") {
-  switch (document.body?.dataset?.app) {
-    case "panel": startPanelPage(); break;
-    case "editor": startEditorPage(); break;
-    case "background": startBackgroundPage(); break;
-    default: break;
-  }
+  const pages = { panel: startPanelPage, editor: startEditorPage, background: startBackgroundPage };
+  pages[document.body?.dataset?.app]?.();
 }
