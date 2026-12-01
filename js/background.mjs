@@ -9,7 +9,8 @@
  */
 import OBR from "./vendor/obr-sdk.mjs";
 import { CHANNEL, SHEET_KEY, PREFS_KEY, DEFAULT_PREFS } from "./shared/constants.mjs";
-import { applyDamage, applyHealing, applyTempHp, normalizeSheet } from "./shared/model.mjs";
+import { normalizeSheet } from "./shared/model.mjs";
+import { mutateSheet } from "./store.mjs";
 import { startOverlayLoop, resyncOverlays } from "./bars.mjs";
 import { registerContextMenus } from "./menus.mjs";
 import { applyTurnOp, repairTurn } from "./initiative.mjs";
@@ -17,35 +18,6 @@ import { applyTurn, resetTurnState, setTurnPlayerId, setTurnPrefs, setTurnRole }
 
 let myRole = "PLAYER";
 let myPrefs = { ...DEFAULT_PREFS };
-
-/** Apply a damage/heal mutation to a token's sheet metadata (scene items) */
-async function applySheetMutation(targetId, mutation) {
-  let applied = false;
-  try {
-    await OBR.scene.items.updateItems(
-      (item) => item.id === targetId,
-      (drafts) => {
-        for (const draft of drafts) {
-          const raw = draft.metadata?.[SHEET_KEY];
-          if (!raw || typeof raw !== "object") continue;
-          try {
-            const sheet = normalizeSheet(raw);
-            if (mutation.damage) applyDamage(sheet, mutation.damage);
-            if (mutation.healing) applyHealing(sheet, mutation.healing);
-            if (mutation.tempHp) applyTempHp(sheet, mutation.tempHp);
-            draft.metadata[SHEET_KEY] = sheet;
-            applied = true;
-          } catch {
-            /* malformed sheet, skip */
-          }
-        }
-      }
-    );
-  } catch {
-    applied = false;
-  }
-  return applied;
-}
 
 /** GM fallback: apply a metadata patch to items on behalf of a player */
 async function applyItemPatch(ids, patch) {
@@ -91,14 +63,10 @@ async function handleMessage(data) {
       showCombatToast(e);
       break;
     }
-    case "gm-apply": {
-      // Only the GM applies (used when the attacking player lacks permission)
-      if (myRole !== "GM") return;
-      await applySheetMutation(data.targetId, {
-        damage: data.damage,
-        healing: data.healing,
-        tempHp: data.tempHp,
-      });
+    case "gm-mutate": {
+      // A player lacked permission: apply their sheet ops here (idempotent)
+      if (myRole !== "GM" || typeof data.targetId !== "string" || !Array.isArray(data.ops)) return;
+      await mutateSheet(data.targetId, data.ops, { create: data.create || null }).catch(() => {});
       break;
     }
     case "gm-update-item": {

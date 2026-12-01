@@ -5,7 +5,6 @@
  */
 import OBR, { isImage } from "./vendor/obr-sdk.mjs";
 import {
-  SHEET_KEY,
   SETTINGS_KEY,
   CHANNEL,
   ABILITIES,
@@ -16,7 +15,8 @@ import {
   INITIATIVE_KEY,
 } from "./shared/constants.mjs";
 import { rollD20, rollDamage, formatMod, parseDice, formatDice } from "./shared/dice.mjs";
-import { normalizeSheet, sheetFromItem, applyDamage, applyHealing, saveBonus, healthWord } from "./shared/model.mjs";
+import { sheetFromItem, saveBonus, healthWord } from "./shared/model.mjs";
+import { mutateSheet } from "./store.mjs";
 import {
   readTurn,
   buildOrder,
@@ -416,54 +416,16 @@ async function getAttackerInfo() {
 }
 
 /**
- * Apply damage/healing to the target's sheet.
- * The numbers reported back (before/after/downed) come from the live draft
- * inside updateItems — never from the snapshot the panel picked the target
- * with, which can lag behind edits made in the statblock or quick-HP widget.
- * Returns { status: "applied" | "fallback" | "none", before, after, downed }.
+ * Apply damage/healing to the target's live sheet (store.mutateSheet).
+ * Returns { status: "applied" | "fallback" | "none", before, after, downed }
+ * computed from the item as it is NOW, not from the snapshot the target was
+ * picked with.
  */
-async function applyToTarget(targetId, { damage = 0, healing = 0 }) {
-  let ok = false;
-  let before = null;
-  let after = null;
-  let downed = false;
-  try {
-    await OBR.scene.items.updateItems(
-      (i) => i.id === targetId,
-      (drafts) => {
-        for (const draft of drafts) {
-          const raw = draft.metadata?.[SHEET_KEY];
-          if (!raw || typeof raw !== "object") continue;
-          const sheet = normalizeSheet(raw);
-          before = { hp: sheet.hp, tempHp: sheet.tempHp, maxHp: sheet.maxHp };
-          if (damage) downed = applyDamage(sheet, damage).downed;
-          if (healing) applyHealing(sheet, healing);
-          after = { hp: sheet.hp, tempHp: sheet.tempHp, maxHp: sheet.maxHp };
-          draft.metadata[SHEET_KEY] = sheet;
-          ok = true;
-        }
-      }
-    );
-  } catch {
-    ok = false;
-  }
-  if (ok && after) {
-    // Verify the write actually landed (players may lack update permission)
-    try {
-      const items = await OBR.scene.items.getItems((i) => i.id === targetId);
-      const raw = items[0]?.metadata?.[SHEET_KEY];
-      if (!raw || typeof raw !== "object") ok = false;
-      else if (normalizeSheet(raw).hp !== after.hp) ok = false;
-    } catch {
-      /* keep ok */
-    }
-  }
-  if (!ok && state.role !== "GM") {
-    // Ask the GM's background page to apply it
-    await OBR.broadcast.sendMessage(CHANNEL, { type: "gm-apply", targetId, damage, healing });
-    return { status: "fallback", before, after: null, downed: false };
-  }
-  return { status: ok ? "applied" : "none", before, after, downed: ok && downed };
+function applyToTarget(targetId, { damage = 0, healing = 0 }) {
+  const ops = [];
+  if (damage) ops.push({ op: "damage", n: damage });
+  if (healing) ops.push({ op: "heal", n: healing });
+  return mutateSheet(targetId, ops);
 }
 
 async function resolveAttack(attack, targetItem, acOverride = null) {

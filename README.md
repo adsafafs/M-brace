@@ -22,7 +22,7 @@ No build step, no external CDN — the SDK is vendored in `js/vendor/`.
   import/export, AI prompt)
 - Players can edit too — if they lack edit rights on a token, the change is
   relayed to the GM's client and applied there
-- Everything autosaves to the token's metadata, so it travels with the scene
+- Every edit is written straight to the token's metadata (see `docs/architecture.md`), so it travels with the scene
 
 **Turns and initiative**
 
