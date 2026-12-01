@@ -1,10 +1,10 @@
 {
   "name": "M-brace",
-  "version": "1.2.0",
+  "version": "2.0.0",
   "manifest_version": 1,
   "author": "adsafafs",
   "homepage_url": "https://github.com/adsafafs/M-brace",
-  "description": "Video-game style D&D 5e combat for Owlbear Rodeo",
+  "description": "A small token-sheet, attack and initiative helper for Owlbear Rodeo",
   "icon": "/M-brace/icons/logo.svg",
   "action": {
     "title": "Arcane Arena",

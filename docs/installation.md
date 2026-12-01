@@ -1,57 +1,45 @@
 # Installation
 
-Arcane Arena is a self-hosted Owlbear Rodeo extension. Host it once (free with
-GitHub Pages), then everyone in the room installs it from your link.
+Arcane Arena is a static Owlbear Rodeo extension. Host the repository once and
+everyone in the room adds the same manifest URL.
 
-## 1. Publish the site (GitHub Pages)
+## Publish with GitHub Pages
 
-1. Make sure this repository is in your GitHub account.
-2. Open the repository on GitHub: **Settings → Pages**.
-3. Under "Build and deployment" choose **Deploy from a branch**.
-4. Branch: `main`, folder: `/ (root)`, then **Save**.
-5. Wait 1-2 minutes. The site is live at:
+1. Push this repository to GitHub.
+2. Open **Settings → Pages**.
+3. Under **Build and deployment**, select **Deploy from a branch**.
+4. Choose the `main` branch and `/(root)`, then save.
+5. After Pages finishes deploying, the manifest URL is:
 
-   `https://<your-github-username>.github.io/arcane-arena/`
+   `https://<your-github-username>.github.io/M-brace/manifest.json`
 
-## 2. Install into Owlbear Rodeo
+If the repository has a different name or uses a custom domain, update the
+asset paths in `manifest.json` to match its published base path.
 
-1. Open your room in Owlbear Rodeo (https://www.owlbear.rodeo).
-2. Click your **profile icon (top right) → Add Extension**.
-3. Paste the install link:
+## Add it to Owlbear Rodeo
 
-   `https://<your-github-username>.github.io/arcane-arena/manifest.json`
+1. Open your room in Owlbear Rodeo.
+2. Choose **Profile → Add Extension**.
+3. Paste the manifest URL and add the extension.
+4. Each player and the GM should add the same URL. The GM's client must remain
+   in the room to apply edits sent by player clients.
 
-4. Press **Add**. The "Arcane Arena" button appears at the top left of the room.
+## First use
 
-Every player in the room adds the same link. The GM does it too — the GM's
-client also acts as the fallback for applying damage when a player lacks edit
-permission.
-
-## 3. First run (60 seconds)
-
-1. Drop a token on the map, right-click it → **Add Statblock**. Fill in HP and
-   AC, pick a monster template (Data tab), or paste a character JSON there —
-   see `docs/character-format.md` or use the AI prompt.
-2. Select the tokens that will fight, right-click → **Add to Initiative**.
-3. Open Arcane Arena → **Turns** tab → **Start combat**. The camera slides to
-   whoever is up; press **Next turn** to advance.
-4. **Combat** tab → click an attack → click a target token on the map. The roll
-   resolves against the target's sheet, HP bars update and the result lands in
-   the Combat Log.
-
-## Updating
-
-Push changes to `main` — GitHub Pages redeploys automatically. Players can
-press the refresh icon on the extension or reload the room to pick up the new
-version.
+1. Right-click a token → **Add Statblock**. Set its name, HP, AC and attacks, then save.
+2. Select the tokens in the encounter and open Arcane Arena → **Turns** →
+   **Add selected**. Right-click → **Add to Initiative** also works.
+3. The GM presses **Start**, then advances turns with **Next**.
+4. Select an attacker in the scene, click an attack in **Combat**, then select
+   the target. Targets with sheets use their AC and receive the HP change. For
+   targets without sheets, enter AC and track HP manually.
 
 ## Troubleshooting
 
 | Problem | Fix |
 | --- | --- |
-| "Manifest not found" when adding | Check GitHub Pages is enabled and the URL ends with `/manifest.json` |
-| Damage not applied to a monster | The attacking player lacks edit permission — the GM's client applies it as a fallback; make sure the GM is online, or grant players update permission in the room settings |
-| HP bars missing | Press Setup → "Resync HP bars"; check "Show HP bar" on the sheet and that playersSeeHpBar is enabled for that token |
-| Context menu items missing | They only appear on tokens on the Character or Mount layers; reload the room if the extension was just added |
-| Camera doesn't follow turns | Setup → "Camera follows the active turn"; the camera never moves to tokens hidden from you |
-| Next turn does nothing for a player | Turn advancement runs on the GM's client — make sure the GM is in the room. Players can only press Next on their own token's turn |
+| Owlbear cannot find the manifest | Verify Pages is enabled and that the URL ends in `/M-brace/manifest.json` (or your repo's published path). |
+| Player edits do not appear | Make sure the GM is in the room and has the extension loaded. Player changes are sent to the GM client for application. |
+| Right-click actions are missing | Actions are registered by the extension's background page. Reload the room after installing or updating. |
+| A roll says the target has no sheet | Add a statblock to that token, or enter AC and apply HP manually. |
+| An action does not roll | Check the action line in the statblock: `Name | attack | +5 | 1d8+3`. Use `auto` for attacks that do not need a d20 roll. |

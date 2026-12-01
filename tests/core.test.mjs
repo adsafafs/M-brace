@@ -1,0 +1,157 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { parseDice, rollDamage } from "../js/shared/dice.mjs";
+import { formatActionLines, parseActionLines } from "../js/shared/attacks.mjs";
+import { applyDamage, applyHealing, applySheetOps, normalizeSheet } from "../js/shared/model.mjs";
+import { advance, readTurn } from "../js/shared/turn-order.mjs";
+import { TURN_KEY } from "../js/shared/constants.mjs";
+
+test("dice parser accepts flat and multi-die expressions", () => {
+  assert.deepEqual(parseDice("d8 + 2d6 - 1"), [
+    { sign: 1, count: 1, sides: 8 },
+    { sign: 1, count: 2, sides: 6 },
+    { sign: -1, value: 1 },
+  ]);
+  assert.deepEqual(parseDice("4"), [{ sign: 1, value: 4 }]);
+  assert.equal(parseDice("2d6 + nope"), null);
+  assert.equal(parseDice("101d6"), null);
+  assert.equal(parseDice("100d6+101d6"), null);
+  assert.equal(parseDice("999999999999999999999999"), null);
+});
+
+test("critical hits double dice, not flat bonuses", () => {
+  const original = Math.random;
+  Math.random = () => 0.999999;
+  try {
+    assert.equal(rollDamage("2d6+3").total, 15);
+    assert.equal(rollDamage("2d6+3", true).total, 27);
+    assert.equal(rollDamage("2d6+1d4+3", true).total, 35);
+  } finally {
+    Math.random = original;
+  }
+});
+
+test("damage consumes temporary HP first and floors HP at zero", () => {
+  const sheet = normalizeSheet({ name: "Guard", hp: 5, maxHp: 10, tempHp: 3 });
+  const result = applyDamage(sheet, 20);
+  assert.equal(result.absorbed, 3);
+  assert.equal(result.dealt, 5);
+  assert.equal(result.downed, true);
+  assert.equal(sheet.hp, 0);
+  assert.equal(sheet.tempHp, 0);
+});
+
+test("healing is capped at maximum HP", () => {
+  const sheet = normalizeSheet({ hp: 8, maxHp: 10 });
+  assert.equal(applyHealing(sheet, 5), 2);
+  assert.equal(sheet.hp, 10);
+});
+
+test("older sheets normalize without losing unused fields", () => {
+  const sheet = normalizeSheet({
+    name: "Mage",
+    hp: 20,
+    maxHp: 16,
+    armorClass: 14,
+    initiative: 3,
+    abilities: { dex: 16 },
+    attacks: [{
+      name: "Fireball",
+      kind: "save",
+      save: { ability: "dex", dc: 15, halfOnSuccess: true },
+      damage: [{ dice: "8d6", bonus: 0, type: "fire" }],
+    }],
+  });
+  assert.equal(sheet.hp, 16);
+  assert.equal(sheet.ac, 14);
+  assert.equal(sheet.initiativeBonus, 3);
+  assert.deepEqual(sheet.abilities, { dex: 16 });
+  assert.equal(sheet.attacks[0].kind, "manual");
+  assert.match(sheet.attacks[0].notes, /DEX save DC 15/);
+  assert.equal(sheet.attacks[0].damage, "8d6");
+});
+
+test("auto-hit attacks keep a null hit bonus", () => {
+  const sheet = normalizeSheet({ attacks: [{ name: "Magic Missile", autoHit: true, damage: "3d4+3" }] });
+  assert.equal(sheet.attacks[0].toHit, null);
+});
+
+test("legacy NPC visibility is honored", () => {
+  assert.equal(normalizeSheet({ sheetType: "npc", playersSeeHpBar: false }).playersSeeStats, false);
+  assert.equal(normalizeSheet({}).playersSeeStats, true);
+});
+
+test("action lines round-trip attack, heal, and manual actions", () => {
+  const source = [
+    "Longsword | attack | +5 | 1d8+3",
+    "Magic Missile | attack | auto | 3d4+3",
+    "Healing Word | heal | | 1d4+3",
+    "Fireball | manual | | 8d6 | DEX save DC 15",
+  ].join("\n");
+  const actions = parseActionLines(source);
+  assert.deepEqual(actions.map(({ kind, toHit, damage }) => [kind, toHit, damage]), [
+    ["attack", 5, "1d8+3"],
+    ["attack", null, "3d4+3"],
+    ["heal", null, "1d4+3"],
+    ["manual", null, "8d6"],
+  ]);
+  assert.deepEqual(parseActionLines(formatActionLines(actions)), actions);
+});
+
+test("action lines report useful validation errors", () => {
+  assert.throws(() => parseActionLines("Sword | attack | nope | 1d8"), /hit bonus/);
+  assert.throws(() => parseActionLines("Fireball | manual | | unknown"), /invalid damage dice/);
+});
+
+test("sheet replacement applies to the latest shape and keeps legacy fields", () => {
+  const current = normalizeSheet({ name: "Old", hp: 5, maxHp: 8, abilities: { str: 12 } });
+  const updated = applySheetOps(current, [{
+    op: "replace",
+    sheet: { name: "New", hp: 9, maxHp: 12, ac: 15, attacks: [] },
+  }]);
+  assert.equal(updated.name, "New");
+  assert.equal(updated.hp, 9);
+  assert.deepEqual(updated.abilities, { str: 12 });
+});
+
+test("field edits preserve concurrent HP changes", () => {
+  const current = normalizeSheet({ hp: 10, maxHp: 20, ac: 12 });
+  const damaged = applySheetOps(current, [{ op: "damage", n: 4 }]);
+  const edited = applySheetOps(damaged, [{ op: "set", field: "ac", value: 16 }]);
+  assert.equal(edited.hp, 6);
+  assert.equal(edited.ac, 16);
+});
+
+test("max HP can be changed before setting current HP", () => {
+  const sheet = normalizeSheet({ hp: 10, maxHp: 10 });
+  const updated = applySheetOps(sheet, [
+    { op: "set", field: "maxHp", value: 20 },
+    { op: "set", field: "hp", value: 15 },
+  ]);
+  assert.equal(updated.maxHp, 20);
+  assert.equal(updated.hp, 15);
+});
+
+test("invalid sheets are rejected", () => {
+  assert.throws(() => normalizeSheet(null), /must be an object/);
+});
+
+test("turn order wraps rounds in either direction", () => {
+  const order = [{ id: "a" }, { id: "b" }];
+  assert.deepEqual(advance({ active: true, round: 2, currentId: "b" }, order), {
+    active: true, round: 3, currentId: "a",
+  });
+  assert.deepEqual(advance({ active: true, round: 2, currentId: "a" }, order, -1), {
+    active: true, round: 1, currentId: "b",
+  });
+  assert.deepEqual(advance({ active: true, round: 1, currentId: "gone" }, order), {
+    active: true, round: 1, currentId: "a",
+  });
+});
+
+test("turn metadata is normalized", () => {
+  assert.deepEqual(readTurn({ [TURN_KEY]: { active: true, round: 3.8, currentId: "token" } }), {
+    active: true, round: 3, currentId: "token",
+  });
+  assert.deepEqual(readTurn(null), { active: false, round: 0, currentId: null });
+});

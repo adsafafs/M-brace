@@ -1,805 +1,489 @@
-/**
- * Arcane Arena — combat panel (action popover UI)
- * Player-facing UI: your attacks + targeting, the turn order, and setup.
- * Editing a token's statblock lives on the token (right-click → Edit Statblock).
- */
+/** Main panel: select a token, resolve a simple attack, or advance initiative. */
 import OBR, { isImage } from "./vendor/obr-sdk.mjs";
-import {
-  SETTINGS_KEY,
-  CHANNEL,
-  ABILITIES,
-  DAMAGE_TYPE_COLORS,
-  DEFAULT_SETTINGS,
-  PREFS_KEY,
-  DEFAULT_PREFS,
-  INITIATIVE_KEY,
-} from "./shared/constants.mjs";
-import { rollD20, rollDamage, formatMod, parseDice, formatDice } from "./shared/dice.mjs";
-import { sheetFromItem, saveBonus, healthWord } from "./shared/model.mjs";
+import { CHANNEL } from "./shared/constants.mjs";
+import { formatMod, rollD20, rollDamage } from "./shared/dice.mjs";
+import { sheetFromItem } from "./shared/model.mjs";
 import { mutateSheet } from "./store.mjs";
-import {
-  readTurn,
-  buildOrder,
-  addToInitiative,
-  rerollInitiative,
-  setInitiative,
-  removeFromInitiative,
-  turnOp,
-  canControlTurn,
-} from "./initiative.mjs";
+import { addToInitiative, applyTurnOp, buildOrder, readTurn, removeFromInitiative, tokenName } from "./initiative.mjs";
 import { openStatblock } from "./menus.mjs";
-import { focusToken } from "./turns.mjs";
-
-/* ------------------------------------------------------------------ state */
-const state = {
-  role: "PLAYER",
-  ready: false,
-  settings: { ...DEFAULT_SETTINGS },
-  prefs: { ...DEFAULT_PREFS },
-  playerId: null,
-  turn: readTurn(null),
-  order: [],
-  activeTokenId: null,
-  activeSheet: null,
-  rollMode: "normal",
-  pendingAttack: null,
-  pendingTarget: null, // for the AC prompt
-  log: [],
-};
 
 const $ = (id) => document.getElementById(id);
-const el = {
-  badge: $("conn-badge"),
-  charEmpty: $("char-empty"),
-  charMain: $("char-main"),
-  charName: $("char-name"),
-  charSub: $("char-sub"),
-  chipAc: $("chip-ac"),
-  chipHp: $("chip-hp"),
-  chipInit: $("chip-init"),
-  hpFill: $("hpbar-fill"),
-  attacks: $("attacks-list"),
-  log: $("log"),
+const ui = {
+  connection: $("connection"),
+  empty: $("selection-empty"),
+  card: $("selection-card"),
+  name: $("character-name"),
+  meta: $("character-meta"),
+  stats: $("character-stats"),
+  hpFill: $("hp-fill"),
+  hpAmount: $("hp-amount"),
+  attacks: $("attacks"),
   targeting: $("targeting"),
   targetingText: $("targeting-text"),
   acPrompt: $("ac-prompt"),
-  acInput: $("ac-input"),
-  acLabel: $("ac-prompt-label"),
-  installLink: $("install-link"),
-  turnRound: $("turn-round"),
-  turnWho: $("turn-who"),
+  acInput: $("target-ac"),
+  log: $("combat-log"),
+  round: $("turn-round"),
+  current: $("turn-current"),
   turnList: $("turn-list"),
 };
 
-/* ---------------------------------------------------------- combat log
- * The log is the technical record: every die, every modifier, every HP
- * delta. The exciting part (hits, crits, downs) is shown as notifications
- * to the whole table by background.mjs, so nothing here needs to shout.
- */
-function stamp() {
-  const d = new Date();
-  const hh = String(d.getHours()).padStart(2, "0");
-  const mm = String(d.getMinutes()).padStart(2, "0");
-  const ss = String(d.getSeconds()).padStart(2, "0");
-  return `${hh}:${mm}:${ss}`;
+const state = {
+  role: "PLAYER",
+  activeId: null,
+  activeItem: null,
+  sheet: null,
+  order: [],
+  turn: readTurn(null),
+  pendingAttack: null,
+  pendingTarget: null,
+  log: [],
+};
+
+let syncing = false;
+let syncAgain = false;
+
+function theme() {
+  OBR.theme.getTheme().then((value) => {
+    document.body.classList.toggle("light", value.mode === "LIGHT");
+  }).catch(() => {});
 }
 
-function addLog(text, kind = "info") {
-  logLine(kind, [text]);
-}
-
-/** cells: array of strings, rendered as separated columns on one line */
-function logLine(kind, cells) {
-  const round = state.turn?.active ? `R${state.turn.round}` : "--";
-  state.log.unshift({ kind, time: stamp(), round, cells: cells.filter(Boolean) });
-  if (state.log.length > 120) state.log.pop();
+function setLog(message, kind = "info") {
+  state.log.unshift({ message, kind, time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) });
+  state.log.length = Math.min(state.log.length, 45);
   renderLog();
 }
 
 function renderLog() {
-  el.log.innerHTML = "";
+  ui.log.replaceChildren();
+  if (!state.log.length) {
+    ui.log.classList.add("empty");
+    ui.log.textContent = "No rolls yet.";
+    return;
+  }
+  ui.log.classList.remove("empty");
   for (const entry of state.log) {
-    const div = document.createElement("div");
-    div.className = `log-entry ${entry.kind}`;
-    const meta = document.createElement("span");
-    meta.className = "log-meta";
-    meta.textContent = `${entry.time} ${entry.round}`;
-    div.appendChild(meta);
-    entry.cells.forEach((cell, i) => {
-      if (i > 0) {
-        const sep = document.createElement("span");
-        sep.className = "log-sep";
-        sep.textContent = "│";
-        div.appendChild(sep);
-      }
-      const c = document.createElement("span");
-      c.className = "log-cell" + (i === 0 ? " log-who" : "");
-      c.textContent = cell;
-      div.appendChild(c);
-    });
-    el.log.appendChild(div);
+    const row = document.createElement("div");
+    row.className = `log-entry ${entry.kind}`;
+    const time = document.createElement("span");
+    time.className = "log-time";
+    time.textContent = entry.time;
+    const text = document.createElement("span");
+    text.textContent = entry.message;
+    row.append(time, text);
+    ui.log.append(row);
   }
 }
 
-/** Format one damage/heal component: "1d6+2 [3+2] = 5 slashing" */
-function dmgCell(d, roll) {
-  const expr = `${d.dice}${d.bonus ? (d.bonus > 0 ? "+" : "") + d.bonus : ""}`;
-  return `${expr} ${roll.detail} = ${roll.total}${d.type ? " " + d.type : ""}`;
+function stat(label, value) {
+  const chip = document.createElement("span");
+  chip.className = "stat";
+  chip.textContent = `${label} ${value}`;
+  return chip;
 }
 
-/** "Boar HP 10→5/10 (temp 3→0)" or the reason it was not applied */
-function hpCell(name, result) {
-  if (!result) return "HP not applied";
-  if (result.status === "fallback") return `${name}: GM applies`;
-  if (result.status !== "applied" || !result.before || !result.after) return "HP not applied";
-  const { before, after } = result;
-  const temp = before.tempHp !== after.tempHp ? ` (temp ${before.tempHp}→${after.tempHp})` : "";
-  return `${name} HP ${before.hp}→${after.hp}/${after.maxHp}${temp}`;
+function healthLabel(sheet) {
+  const ratio = sheet.hp / Math.max(1, sheet.maxHp);
+  if (sheet.hp <= 0) return "Down";
+  if (ratio <= 0.25) return "Critical";
+  if (ratio <= 0.5) return "Bloodied";
+  return sheet.hp < sheet.maxHp ? "Wounded" : "Healthy";
 }
 
-/** Broadcast a combat event to every client (including this one) */
-function emitCombat(event) {
-  return OBR.broadcast.sendMessage(CHANNEL, { type: "combat-event", event }, { destination: "ALL" }).catch(() => {});
-}
-
-function hpColorOf(pct) {
-  if (pct <= 0) return "var(--red)";
-  if (pct < 0.25) return "#f4511e";
-  if (pct < 0.5) return "#ffb300";
-  return "linear-gradient(90deg, #66bb6a, #43a047)";
-}
-
-/** Whether the current player may read the target's numbers */
-function targetIsHidden(sheet) {
-  return state.role !== "GM" && sheet && sheet.playersSeeHpBar === false;
-}
-
-/* ------------------------------------------------------------- char card */
-function renderCharCard() {
-  const sheet = state.activeSheet;
-  if (!sheet) {
-    el.charEmpty.classList.add("hidden");
-    el.charMain.classList.add("hidden");
-    el.charEmpty.classList.remove("hidden");
+function renderCharacter() {
+  if (!state.activeId) {
+    ui.empty.classList.remove("hidden");
+    ui.card.classList.add("hidden");
     return;
   }
-  el.charEmpty.classList.add("hidden");
-  el.charMain.classList.remove("hidden");
-  el.charName.textContent = sheet.name;
-  el.chipAc.textContent = `AC ${sheet.ac}`;
-  const hpText = `HP ${sheet.hp}/${sheet.maxHp}${sheet.tempHp ? ` +${sheet.tempHp}` : ""}`;
-  el.chipHp.textContent = hpText;
-  el.chipInit.textContent = `INIT ${formatMod(sheet.initiativeBonus)}`;
-  const pct = Math.max(0, Math.min(1, sheet.hp / sheet.maxHp));
-  el.hpFill.style.width = `${pct * 100}%`;
-  el.hpFill.style.background = hpColorOf(pct);
-  const saveBits = ABILITIES.map((a) => `${a.toUpperCase()} ${sheet.abilities[a]}`).join("  ");
-  const conds = sheet.conditions?.length ? `  ·  ${sheet.conditions.join(", ")}` : "";
-  el.charSub.textContent = `${sheet.sheetType === "npc" ? "NPC" : "PC"}  ·  ${saveBits}${conds}`;
-}
 
-/* ------------------------------------------------------------- attacks UI */
-function attackSubtitle(attack) {
-  const bits = [];
-  if (attack.kind === "attack" && attack.toHit !== null) bits.push(formatMod(attack.toHit));
-  if (attack.save) bits.push(`${attack.save.ability.toUpperCase()} DC ${attack.save.dc}`);
-  if (attack.kind === "heal") bits.push("heal");
-  const dmg = attack.damage
-    .map((d) => formatDice(parseDice(`${d.dice}${d.bonus ? (d.bonus > 0 ? "+" : "") + d.bonus : ""}`)))
-    .join(" + ");
-  if (dmg) bits.push(dmg);
-  if (attack.range) bits.push(attack.range);
-  return bits.join("  ·  ");
-}
+  ui.empty.classList.add("hidden");
+  ui.card.classList.remove("hidden");
+  ui.name.textContent = tokenName(state.activeItem, state.sheet);
+  ui.stats.replaceChildren();
+  ui.attacks.replaceChildren();
 
-function renderAttacks() {
-  el.attacks.innerHTML = "";
-  const sheet = state.activeSheet;
-  if (!sheet || !sheet.attacks.length) {
+  const hasSheet = Boolean(state.sheet);
+  const privateSheet = hasSheet && state.role !== "GM" && state.sheet.playersSeeStats === false;
+  ui.meta.textContent = !hasSheet ? "No statblock yet — edit this token to add one." : privateSheet ? "This statblock is private." : "Token statblock";
+  $("damage-self").disabled = !hasSheet || privateSheet;
+  $("heal-self").disabled = !hasSheet || privateSheet;
+  ui.hpAmount.disabled = !hasSheet || privateSheet;
+
+  if (!hasSheet) {
+    ui.hpFill.style.width = "0%";
     const empty = document.createElement("div");
-    empty.className = "char-empty";
-    empty.textContent = sheet
-      ? "No attacks yet — press Edit ✎ (or right-click the token) to add some."
-      : "Select your token on the map to see its attacks.";
-    el.attacks.appendChild(empty);
+    empty.className = "empty";
+    empty.textContent = "No attacks. Use Edit sheet to add a statblock.";
+    ui.attacks.append(empty);
     return;
   }
+
+  const sheet = state.sheet;
+  if (privateSheet) {
+    ui.stats.append(stat("Health", healthLabel(sheet)));
+    ui.hpFill.style.width = "0%";
+    const hidden = document.createElement("div");
+    hidden.className = "empty";
+    hidden.textContent = "HP, AC, and actions are hidden by the GM.";
+    ui.attacks.append(hidden);
+    return;
+  }
+  ui.stats.append(
+    stat("HP", `${sheet.hp}/${sheet.maxHp}${sheet.tempHp ? ` +${sheet.tempHp} temp` : ""}`),
+    stat("AC", sheet.ac),
+    stat("INIT", formatMod(sheet.initiativeBonus))
+  );
+  const percent = Math.max(0, Math.min(100, sheet.hp / Math.max(1, sheet.maxHp) * 100));
+  ui.hpFill.style.width = `${percent}%`;
+  ui.hpFill.style.background = percent <= 0 ? "var(--red)" : percent < 25 ? "#f28b45" : "var(--green)";
+
+  if (!sheet.attacks.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty";
+    empty.textContent = "No attacks yet. Use Edit sheet to add an action.";
+    ui.attacks.append(empty);
+    return;
+  }
+
   for (const attack of sheet.attacks) {
-    const btn = document.createElement("button");
-    btn.className = "attack-btn";
-    const color =
-      attack.kind === "heal" ? DAMAGE_TYPE_COLORS.healing : DAMAGE_TYPE_COLORS[attack.damage[0]?.type] || "var(--accent)";
-    btn.style.borderLeftColor = color;
-    const dot = document.createElement("span");
-    dot.className = "attack-type-dot";
-    dot.style.background = color;
-    const info = document.createElement("span");
-    info.className = "attack-info";
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "attack-button";
+    const copy = document.createElement("span");
+    copy.className = "attack-copy";
     const name = document.createElement("span");
     name.className = "attack-name";
     name.textContent = attack.name;
-    const sub = document.createElement("span");
-    sub.className = "attack-sub";
-    sub.textContent = attackSubtitle(attack);
-    info.append(name, sub);
-    const stat = document.createElement("span");
-    stat.className = "attack-stat";
-    stat.textContent =
-      attack.kind === "heal"
-        ? "HEAL"
-        : attack.save
-          ? `DC ${attack.save.dc}`
-          : attack.toHit !== null
-            ? formatMod(attack.toHit)
-            : "AUTO";
-    btn.append(dot, info, stat);
-    btn.addEventListener("click", () => beginTargeting(attack));
-    el.attacks.appendChild(btn);
+    const detail = document.createElement("span");
+    detail.className = "attack-detail";
+    detail.textContent = attack.kind === "manual"
+      ? `Manual · ${attack.damage}${attack.notes ? ` · ${attack.notes}` : ""}`
+      : attack.kind === "heal"
+        ? `Heal · ${attack.damage}`
+        : `${attack.toHit === null ? "Auto-hit" : formatMod(attack.toHit)} · ${attack.damage}`;
+    copy.append(name, detail);
+    const kind = document.createElement("span");
+    kind.className = "attack-kind";
+    kind.textContent = attack.kind;
+    button.append(copy, kind);
+    button.addEventListener("click", () => {
+      if (attack.kind === "manual") {
+        setLog(`${attack.name}: ${attack.notes || "Resolve this action manually."}`, "info");
+      } else {
+        beginTargeting(attack);
+      }
+    });
+    ui.attacks.append(button);
   }
-}
-
-/* -------------------------------------------------------------- turns UI */
-function myToken(c) {
-  return state.role === "GM" || (c.ownerId && c.ownerId === state.playerId);
 }
 
 function renderTurns() {
-  const { turn, order } = state;
-  const current = order.find((c) => c.id === turn.currentId);
-  if (turn.active) {
-    el.turnRound.textContent = `Round ${turn.round}`;
-    el.turnWho.textContent = current ? `${current.name}'s turn` : "GM is taking a turn";
-  } else {
-    el.turnRound.textContent = "No combat running";
-    el.turnWho.textContent = order.length ? `${order.length} in the order — press Start.` : "Add tokens, then press Start.";
-  }
-  const control = canControlTurn(state.role, state.playerId, turn, order);
-  $("t-start").classList.toggle("hidden", turn.active);
-  $("t-prev").classList.toggle("hidden", !turn.active);
-  $("t-next").classList.toggle("hidden", !turn.active);
-  $("t-end").classList.toggle("hidden", !turn.active);
-  $("t-start").disabled = state.role !== "GM" || !order.length;
-  $("t-next").disabled = !control;
-  $("t-prev").disabled = state.role !== "GM";
-  $("t-end").disabled = state.role !== "GM";
-  $("t-clear").classList.toggle("hidden", state.role !== "GM");
-  $("t-roll").textContent = state.role === "GM" ? "Roll all" : "Roll mine";
+  const gm = state.role === "GM";
+  const current = state.order.find((entry) => entry.id === state.turn.currentId);
+  ui.round.textContent = state.turn.active ? `Round ${state.turn.round}` : "No combat running";
+  ui.current.textContent = state.turn.active
+    ? (current ? `${current.name}'s turn` : "The active token is not visible here.")
+    : state.order.length ? `${state.order.length} combatant${state.order.length === 1 ? "" : "s"} in order` : "Add tokens, then start.";
 
-  el.turnList.innerHTML = "";
-  if (!order.length) {
-    const empty = document.createElement("div");
-    empty.className = "char-empty";
-    empty.textContent = "Nobody in the turn order yet. Select tokens and press “Add selected”, or right-click a token.";
-    el.turnList.appendChild(empty);
+  $("start-combat").disabled = !gm || !state.order.length || state.turn.active;
+  $("previous-turn").disabled = !gm || !state.turn.active;
+  $("next-turn").disabled = !gm || !state.order.length || !state.turn.active;
+  $("end-combat").disabled = !gm || !state.turn.active;
+  $("clear-order").disabled = !gm || !state.order.length;
+
+  ui.turnList.replaceChildren();
+  if (!state.order.length) {
+    ui.turnList.classList.add("empty");
+    ui.turnList.textContent = "No combatants yet.";
     return;
   }
-  order.forEach((c, index) => {
+  ui.turnList.classList.remove("empty");
+  state.order.forEach((entry, index) => {
     const row = document.createElement("div");
-    row.className = `turn-row${c.id === turn.currentId && turn.active ? " active" : ""}${c.sheet && c.sheet.hp <= 0 ? " down" : ""}`;
-    const editable = myToken(c);
-
-    const init = document.createElement("input");
-    init.type = "number";
-    init.className = "turn-init";
-    init.value = c.initiative;
-    init.title = editable ? "Initiative (edit to reorder)" : "Initiative";
-    init.disabled = !editable;
-    init.addEventListener("change", async () => {
-      const v = parseInt(init.value, 10);
-      if (!Number.isFinite(v)) return;
-      await setInitiative(c.item, v);
-    });
-
-    const info = document.createElement("button");
-    info.className = "turn-info";
-    info.title = "Focus camera";
+    row.className = `turn-row${state.turn.active && state.turn.currentId === entry.id ? " active" : ""}`;
+    const number = document.createElement("span");
+    number.className = "turn-number";
+    number.textContent = String(index + 1);
     const name = document.createElement("span");
     name.className = "turn-name";
-    name.textContent = `${index + 1}. ${c.name}${c.hidden ? " (hidden)" : ""}`;
-    const sub = document.createElement("span");
-    sub.className = "turn-sub";
-    sub.textContent = turnSubtitle(c);
-    info.append(name, sub);
-    info.addEventListener("click", async () => {
-      try {
-        await OBR.player.select([c.id]);
-      } catch {
-        /* selection not permitted */
-      }
-      focusToken(c.id).catch(() => {});
-    });
-
-    const del = document.createElement("button");
-    del.className = "btn-small btn-danger";
-    del.textContent = "✕";
-    del.title = "Remove from order";
-    del.disabled = !editable;
-    del.addEventListener("click", () => removeFromInitiative([c.id]).catch(() => {}));
-
-    row.append(init, info, del);
-    el.turnList.appendChild(row);
-  });
-}
-
-function turnSubtitle(c) {
-  const bits = [];
-  const sheet = c.sheet;
-  if (!sheet) return "no statblock";
-  const seeNumbers = state.role === "GM" || sheet.playersSeeHpBar !== false;
-  if (seeNumbers) {
-    bits.push(`HP ${sheet.hp}/${sheet.maxHp}${sheet.tempHp ? ` +${sheet.tempHp}` : ""}`);
-    bits.push(`AC ${sheet.ac}`);
-  } else {
-    bits.push(healthWord(sheet));
-  }
-  if (sheet.conditions?.length) bits.push(sheet.conditions.join(", "));
-  return bits.join("  ·  ");
-}
-
-async function refreshOrder(items = null) {
-  try {
-    const all = items || (await OBR.scene.items.getItems((i) => Boolean(i.metadata?.[INITIATIVE_KEY])));
-    state.order = buildOrder(all, state.role);
-  } catch {
-    state.order = [];
-  }
-  renderTurns();
-}
-
-async function selectedTokens() {
-  const selection = await OBR.player.getSelection();
-  if (!selection || !selection.length) return [];
-  const items = await OBR.scene.items.getItems((i) => selection.includes(i.id));
-  return items.filter((i) => isImage(i) && !i.attachedTo);
-}
-
-function wireTurns() {
-  $("t-start").addEventListener("click", () => turnOp("start"));
-  $("t-next").addEventListener("click", () => turnOp("next"));
-  $("t-prev").addEventListener("click", () => turnOp("prev"));
-  $("t-end").addEventListener("click", () => turnOp("end"));
-  $("t-add").addEventListener("click", async () => {
-    const tokens = (await selectedTokens()).filter((t) => !t.metadata?.[INITIATIVE_KEY]);
-    if (!tokens.length) {
-      addLog("Select one or more tokens on the map first (that aren't already in the order).", "info");
-      return;
+    name.textContent = entry.name + (entry.hidden && gm ? " (hidden)" : "");
+    if (state.turn.active && state.turn.currentId === entry.id) {
+      const currentLabel = document.createElement("span");
+      currentLabel.className = "turn-current";
+      currentLabel.textContent = "Now";
+      name.append(currentLabel);
     }
-    const rolls = await addToInitiative(tokens);
-    for (const r of rolls) logLine("info", [`${r.name} › Initiative`, `d20[${r.d20}] ${formatMod(r.bonus)} = ${r.total}`]);
-  });
-  $("t-roll").addEventListener("click", async () => {
-    const mine = state.order.filter((c) => myToken(c));
-    if (!mine.length) {
-      addLog("Nothing to roll — add your token to the order first.", "info");
-      return;
-    }
-    const rolls = await rerollInitiative(mine.map((c) => c.item));
-    for (const r of rolls) logLine("info", [`${r.name} › Initiative`, `d20[${r.d20}] ${formatMod(r.bonus)} = ${r.total}`]);
-  });
-  $("t-clear").addEventListener("click", async () => {
-    if (!state.order.length) return;
-    await turnOp("end");
-    await removeFromInitiative(state.order.map((c) => c.id));
-    addLog("Turn order cleared.", "info");
+    const initiative = document.createElement("span");
+    initiative.className = "turn-initiative";
+    initiative.textContent = String(entry.initiative);
+    row.append(number, name, initiative);
+    ui.turnList.append(row);
   });
 }
 
-/* ------------------------------------------------------------- targeting */
-function beginTargeting(attack) {
-  if (!state.activeSheet) {
-    addLog("Select your character token first.", "info");
+function refreshSelectionFrom(items, selection) {
+  const selected = items.filter((item) => selection.includes(item.id) && isImage(item) && !item.attachedTo);
+  if (state.pendingAttack && selected.length === 1 && selected[0].id !== state.pendingAttack.attackerId) {
+    const target = selected[0];
+    const pending = state.pendingAttack;
+    state.pendingAttack = null;
+    ui.targeting.classList.add("hidden");
+    state.activeId = target.id;
+    state.activeItem = target;
+    state.sheet = sheetFromItem(target);
+    renderCharacter();
+    resolveAttack(pending, target).catch(() => setLog("Could not resolve that action.", "miss"));
     return;
   }
-  state.pendingAttack = { attack };
-  state.pendingTarget = null;
-  el.acPrompt.classList.add("hidden");
-  el.targeting.classList.remove("hidden");
-  el.targetingText.textContent =
-    attack.kind === "heal"
-      ? `Pick who to heal with ${attack.name}: click their token`
-      : `Pick a target for ${attack.name}: click a token on the map`;
+
+  if (selected.length === 1) {
+    state.activeId = selected[0].id;
+    state.activeItem = selected[0];
+    state.sheet = sheetFromItem(selected[0]);
+  } else if (selection.length === 0) {
+    state.activeId = null;
+    state.activeItem = null;
+    state.sheet = null;
+  } else {
+    state.activeId = null;
+    state.activeItem = null;
+    state.sheet = null;
+  }
+  renderCharacter();
+}
+
+async function refreshScene() {
+  if (syncing) {
+    syncAgain = true;
+    return;
+  }
+  syncing = true;
+  do {
+    syncAgain = false;
+    try {
+      if (!(await OBR.scene.isReady())) continue;
+      const [items, selection] = await Promise.all([
+        OBR.scene.items.getItems(() => true),
+        OBR.player.getSelection().catch(() => []),
+      ]);
+      state.order = buildOrder(items, state.role);
+      refreshSelectionFrom(items, selection || []);
+      renderTurns();
+    } catch {
+      // A scene can change while a pass is running; the next event retries.
+    }
+  } while (syncAgain);
+  syncing = false;
+}
+
+function beginTargeting(attack) {
+  if (!state.activeId || !state.sheet) {
+    setLog("Select a token with a statblock first.");
+    return;
+  }
+  if (state.pendingAttack || state.pendingTarget) {
+    setLog("Finish or cancel the current target selection first.");
+    return;
+  }
+  state.pendingAttack = {
+    attack,
+    attackerId: state.activeId,
+    attackerName: state.sheet.name,
+  };
+  ui.targetingText.textContent = `Choose a target for ${attack.name}.`;
+  ui.targeting.classList.remove("hidden");
+  ui.acPrompt.classList.add("hidden");
 }
 
 function cancelTargeting() {
   state.pendingAttack = null;
   state.pendingTarget = null;
-  el.targeting.classList.add("hidden");
-  el.acPrompt.classList.add("hidden");
+  ui.targeting.classList.add("hidden");
+  ui.acPrompt.classList.add("hidden");
 }
 
-/* ------------------------------------------------------------- resolution */
-async function getAttackerInfo() {
-  const items = await OBR.scene.items.getItems((i) => i.id === state.activeTokenId);
-  const item = items[0];
-  if (!item) return { name: state.activeSheet?.name || "Someone" };
-  return { name: state.activeSheet?.name || item.name || "Someone" };
+function broadcastCombat(event) {
+  OBR.broadcast.sendMessage(CHANNEL, { type: "combat-event", event }, { destination: "ALL" }).catch(() => {});
 }
 
-/**
- * Apply damage/healing to the target's live sheet (store.mutateSheet).
- * Returns { status: "applied" | "fallback" | "none", before, after, downed }
- * computed from the item as it is NOW, not from the snapshot the target was
- * picked with.
- */
-function applyToTarget(targetId, { damage = 0, healing = 0 }) {
-  const ops = [];
-  if (damage) ops.push({ op: "damage", n: damage });
-  if (healing) ops.push({ op: "heal", n: healing });
-  return mutateSheet(targetId, ops);
+function hpUpdateText(result) {
+  if (result?.status === "applied") return "HP updated";
+  if (result?.status === "pending") return "sent to GM";
+  if (result?.status === "error") return "HP update failed";
+  return "HP unchanged";
 }
 
-async function resolveAttack(attack, targetItem, acOverride = null) {
-  const attacker = await getAttackerInfo();
-  const targetSheet = sheetFromItem(targetItem);
-  const targetName = targetSheet?.name || targetItem.name || "target";
-
-  // --- healing ---
-  if (attack.kind === "heal") {
-    let amount = 0;
-    const parts = [];
-    for (const d of attack.damage) {
-      const roll = rollDamage(`${d.dice}${d.bonus ? (d.bonus > 0 ? "+" : "") + d.bonus : ""}`, false);
-      amount += roll.total;
-      parts.push(dmgCell(d, roll));
-    }
-    let result = null;
-    if (state.settings.autoApplyDamage && targetSheet) {
-      result = await applyToTarget(targetItem.id, { healing: amount });
-    }
-    await emitCombat({ outcome: "heal", attackerName: attacker.name, attackName: attack.name, targetName, amount });
-    logLine("heal", [
-      `${attacker.name} › ${attack.name} → ${targetName}`,
-      parts.join(" + ") || `${amount}`,
-      `HEAL ${amount}`,
-      hpCell(targetName, result),
-    ]);
+async function resolveAttack(pending, target, acOverride = null) {
+  const attack = pending.attack;
+  const sheet = sheetFromItem(target);
+  const targetName = tokenName(target, sheet);
+  if (!sheet && acOverride === null && attack.kind === "attack" && attack.toHit !== null) {
+    state.pendingTarget = { pending, target };
+    $("target-ac").value = "10";
+    ui.acPrompt.classList.remove("hidden");
     return;
   }
 
-  // --- saving throw spells ---
-  if (attack.kind === "save" && attack.save) {
-    const save = attack.save;
-    const bonus = targetSheet ? saveBonus(targetSheet, save.ability) : 0;
-    const roll = rollD20("normal");
-    const saveTotal = roll.kept + bonus;
-    const passed = saveTotal >= save.dc;
-    let amount = 0;
-    const parts = [];
-    for (const d of attack.damage) {
-      const dmgRoll = rollDamage(`${d.dice}${d.bonus ? (d.bonus > 0 ? "+" : "") + d.bonus : ""}`, false);
-      amount += dmgRoll.total;
-      parts.push(dmgCell(d, dmgRoll));
-    }
-    let finalAmount = amount;
-    if (passed && save.halfOnSuccess) finalAmount = Math.floor(amount / 2);
-    if (passed && !save.halfOnSuccess) finalAmount = 0;
-
-    let result = null;
-    if (state.settings.autoApplyDamage && targetSheet && finalAmount > 0) {
-      result = await applyToTarget(targetItem.id, { damage: finalAmount });
-    }
-    const downed = Boolean(result?.downed);
-
-    await emitCombat({
-      outcome: passed ? "save-pass" : "save-fail",
-      attackerName: attacker.name,
-      attackName: attack.name,
-      targetName,
-      amount: finalAmount,
-      downed,
-    });
-    const verdict = passed ? (save.halfOnSuccess ? "PASS (½ dmg)" : "PASS (no dmg)") : "FAIL";
-    logLine(passed ? "miss" : "hit", [
-      `${attacker.name} › ${attack.name} → ${targetName}`,
-      `${save.ability.toUpperCase()} save d20[${roll.kept}] ${formatMod(bonus)} = ${saveTotal} vs DC ${save.dc}`,
-      verdict,
-      parts.length ? `${parts.join(" + ")}${finalAmount !== amount ? ` → ${finalAmount}` : ""}` : "",
-      finalAmount > 0 ? hpCell(targetName, result) : "",
-      downed ? "DOWN" : "",
-    ]);
-    return;
-  }
-
-  // --- attack roll (or auto-hit) ---
-  const ac = acOverride ?? targetSheet?.ac ?? null;
-  if (ac === null) {
-    // Ask the player for the target's AC (remember the attack for the confirm step)
-    state.pendingTarget = { item: targetItem, sheet: targetSheet, attack };
-    el.acLabel.textContent = `AC of ${targetName}?`;
-    el.acInput.value = "13";
-    el.acPrompt.classList.remove("hidden");
-    return;
-  }
-
-  const hidden = targetIsHidden(targetSheet);
-  const autoHit = attack.toHit === null;
-  let d20 = null;
-  let attackTotal = 0;
-  let crit = false;
-  let fumble = false;
-  let hit = false;
-
-  if (autoHit) {
-    hit = true;
-  } else {
-    d20 = rollD20(state.rollMode);
-    attackTotal = d20.kept + (attack.toHit || 0);
-    crit = d20.kept === 20;
-    fumble = d20.kept === 1;
-    hit = crit || (!fumble && attackTotal >= ac);
-  }
-
+  let outcome = "hit";
+  let rollText = "";
   let amount = 0;
-  const parts = [];
-  if (hit) {
-    for (const d of attack.damage) {
-      const roll = rollDamage(`${d.dice}${d.bonus ? (d.bonus > 0 ? "+" : "") + d.bonus : ""}`, crit);
-      amount += roll.total;
-      parts.push(dmgCell(d, roll));
+  let damageText = "";
+  if (attack.kind === "heal") {
+    const roll = rollDamage(attack.damage);
+    amount = roll.total;
+    damageText = `${roll.detail} = ${amount} healing`;
+  } else {
+    const ac = acOverride ?? sheet?.ac ?? 10;
+    const acLabel = state.role !== "GM" && sheet?.playersSeeStats === false ? "hidden" : String(ac);
+    let critical = false;
+    let hit = true;
+    if (attack.toHit !== null) {
+      const roll = rollD20();
+      const total = roll.kept + attack.toHit;
+      critical = roll.kept === 20;
+      const fumble = roll.kept === 1;
+      hit = critical || (!fumble && total >= ac);
+      outcome = critical ? "crit" : fumble ? "fumble" : hit ? "hit" : "miss";
+      rollText = `d20 ${roll.kept} ${formatMod(attack.toHit)} = ${total} vs AC ${acLabel}`;
+    } else {
+      rollText = sheet ? `Auto-hit vs AC ${acLabel}` : "Auto-hit";
+    }
+    if (hit) {
+      const roll = rollDamage(attack.damage, critical);
+      amount = roll.total;
+      damageText = `${roll.detail} = ${amount} damage`;
     }
   }
 
-  let result = null;
-  if (hit && amount > 0 && state.settings.autoApplyDamage && targetSheet) {
-    result = await applyToTarget(targetItem.id, { damage: amount });
+  let update = { status: "none" };
+  if (sheet && amount > 0) {
+    update = await mutateSheet(target.id, [{ op: attack.kind === "heal" ? "heal" : "damage", n: amount }]);
   }
-  const downed = Boolean(result?.downed);
-
-  const outcome = crit ? "crit" : fumble ? "fumble" : hit ? "hit" : "miss";
-
-  await emitCombat({ outcome, attackerName: attacker.name, attackName: attack.name, targetName, amount, downed });
-
-  // Technical log line (never leaks a hidden AC number to players)
-  const acText = hidden && state.role !== "GM" ? "??" : ac;
-  const mode = state.rollMode === "advantage" ? " adv" : state.rollMode === "disadvantage" ? " dis" : "";
-  const rollCell = autoHit
-    ? `auto-hit vs AC ${acText}`
-    : `d20[${d20.rolls.join(",")}]${mode} ${formatMod(attack.toHit || 0)} = ${attackTotal} vs AC ${acText}`;
-  const resultCell = crit ? "CRIT" : fumble ? "NAT 1" : hit ? "HIT" : "MISS";
-  logLine(outcome, [
-    `${attacker.name} › ${attack.name} → ${targetName}`,
-    rollCell,
-    resultCell,
-    hit ? `${parts.join(" + ")}${parts.length > 1 ? ` = ${amount}` : ""}` : "",
-    hit && amount > 0 ? hpCell(targetName, result) : "",
-    downed ? "DOWN" : "",
-  ]);
+  const action = attack.kind === "heal" ? "heal" : outcome === "crit" ? "crit" : outcome === "fumble" ? "fumble" : outcome === "miss" ? "miss" : "hit";
+  const details = [rollText, damageText, sheet ? hpUpdateText(update) : "No statblock; adjust HP manually."].filter(Boolean).join(" · ");
+  setLog(`${pending.attackerName} — ${attack.name} → ${targetName}: ${outcome.toUpperCase()}${details ? ` · ${details}` : ""}`, action);
+  broadcastCombat({
+    outcome: action,
+    attackerName: pending.attackerName,
+    targetName,
+    attackName: attack.name,
+    amount,
+  });
 }
 
-/* ---------------------------------------------------------- active token */
-function setActiveToken(tokenId, sheet) {
-  state.activeTokenId = tokenId;
-  state.activeSheet = sheet;
-  renderCharCard();
-  renderAttacks();
+async function applyAcPrompt() {
+  const pending = state.pendingTarget;
+  state.pendingTarget = null;
+  ui.acPrompt.classList.add("hidden");
+  if (!pending) return;
+  const ac = Math.max(0, Math.min(60, Number.parseInt(ui.acInput.value, 10) || 0));
+  await resolveAttack(pending.pending, pending.target, ac);
 }
 
-async function selectedImageItem() {
-  const selection = await OBR.player.getSelection();
-  if (!selection || selection.length !== 1) return null;
-  const items = await OBR.scene.items.getItems((i) => selection.includes(i.id));
-  return items.find((i) => isImage(i) && !i.attachedTo) || null;
+async function changeOwnHp(kind) {
+  if (!state.activeId || !state.sheet) return;
+  const amount = Math.max(0, Number.parseInt(ui.hpAmount.value, 10) || 0);
+  if (!amount) return;
+  const result = await mutateSheet(state.activeId, [{ op: kind, n: amount }]);
+  setLog(`${kind === "damage" ? "Damage" : "Heal"} ${amount} on ${state.sheet.name} · ${hpUpdateText(result)}`, kind === "damage" ? "miss" : "heal");
 }
 
-async function handleSelectionChange() {
-  const item = await selectedImageItem();
-  if (state.pendingAttack && item && item.id !== state.activeTokenId) {
-    const attack = state.pendingAttack.attack;
-    state.pendingAttack = null;
-    el.targeting.classList.add("hidden");
-    await resolveAttack(attack, item);
+function connectTabs() {
+  document.querySelectorAll(".tab-button").forEach((button) => {
+    button.addEventListener("click", () => {
+      document.querySelectorAll(".tab-button").forEach((tab) => tab.classList.toggle("active", tab === button));
+      document.querySelectorAll(".tab").forEach((tab) => tab.classList.toggle("active", tab.id === `tab-${button.dataset.tab}`));
+    });
+  });
+}
+
+async function addSelected() {
+  const selection = await OBR.player.getSelection().catch(() => []);
+  const selected = await OBR.scene.items.getItems((item) => selection.includes(item.id) && isImage(item) && !item.attachedTo);
+  if (!selected.length) {
+    setLog("Select one or more tokens on the map first.");
     return;
   }
-  if (item && item.id !== state.activeTokenId) {
-    const sheet = sheetFromItem(item);
-    if (sheet) {
-      setActiveToken(item.id, sheet);
-      return;
+  const result = await addToInitiative(selected.map((item) => item.id));
+  if (result.status === "pending") {
+    setLog("Initiative request sent to the GM.");
+  } else if (result.status === "error") {
+    setLog("Could not update initiative.", "miss");
+  } else if (result.rolls?.length) {
+    for (const roll of result.rolls) {
+      setLog(`${roll.name}: initiative ${roll.total} (d20 ${roll.d20} ${formatMod(roll.bonus)})`);
     }
-    // Selected a sheetless token: keep current active, hint at the context menu
-    addLog(`"${item.name || "Token"}" has no statblock — right-click it → Add Statblock.`, "info");
+  } else {
+    setLog("No new combatants were added.");
   }
 }
 
-/* ------------------------------------------------------------------ theme */
-async function applyTheme() {
-  try {
-    const theme = await OBR.theme.getTheme();
-    document.body.classList.toggle("light", theme.mode === "LIGHT");
-  } catch {
-    /* keep dark */
-  }
+async function clearOrder() {
+  if (state.role !== "GM") return;
+  await applyTurnOp("end");
+  const ids = state.order.map((entry) => entry.id);
+  if (ids.length) await removeFromInitiative(ids);
+  setLog("Initiative cleared.");
 }
 
-/* ---------------------------------------------------------------- settings */
-async function loadSettings() {
-  try {
-    const meta = await OBR.scene.getMetadata();
-    const stored = meta?.[SETTINGS_KEY];
-    if (stored && typeof stored === "object") {
-      state.settings = { ...DEFAULT_SETTINGS, ...stored };
-    }
-  } catch {
-    /* defaults */
-  }
-  try {
-    const meta = await OBR.player.getMetadata();
-    const stored = meta?.[PREFS_KEY];
-    if (stored && typeof stored === "object") {
-      state.prefs = { ...DEFAULT_PREFS, ...stored };
-    }
-  } catch {
-    /* defaults */
-  }
-  $("s-autoapply").checked = state.settings.autoApplyDamage;
-  $("s-follow").checked = state.prefs.followTurns !== false;
-  $("s-toasts").checked = state.prefs.turnToasts !== false;
-  $("s-hits").checked = state.prefs.combatToasts !== false;
-}
-
-async function savePrefs() {
-  state.prefs = {
-    followTurns: $("s-follow").checked,
-    turnToasts: $("s-toasts").checked,
-    combatToasts: $("s-hits").checked,
-  };
-  try {
-    await OBR.player.setMetadata({ [PREFS_KEY]: state.prefs });
-  } catch {
-    /* non-fatal */
-  }
-}
-
-/* ------------------------------------------------------------------- init */
-function wireUi() {
-  // Tabs
-  document.querySelectorAll(".tab-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
-      document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
-      btn.classList.add("active");
-      $(`tab-${btn.dataset.tab}`).classList.add("active");
-    });
-  });
-
-  // Roll mode
-  document.querySelectorAll("#roll-mode button").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      document.querySelectorAll("#roll-mode button").forEach((b) => b.classList.remove("active"));
-      btn.classList.add("active");
-      state.rollMode = btn.dataset.mode;
-    });
-  });
-
-  // Targeting
-  $("cancel-targeting").addEventListener("click", cancelTargeting);
-  $("ac-confirm").addEventListener("click", async () => {
-    const ac = Math.max(1, Math.min(40, parseInt(el.acInput.value, 10) || 13));
-    const pending = state.pendingTarget;
-    el.acPrompt.classList.add("hidden");
-    state.pendingTarget = null;
-    state.pendingAttack = null;
-    if (pending?.attack && pending.item) {
-      await resolveAttack(pending.attack, pending.item, ac);
-    }
-  });
-
-  // Statblock editing lives on the token; the card just links to it
-  $("edit-statblock").addEventListener("click", () => {
-    if (!state.activeTokenId) return;
-    openStatblock(state.activeTokenId).catch(() => addLog("Could not open the statblock editor.", "info"));
-  });
-
-  // Settings
-  $("s-follow").addEventListener("change", savePrefs);
-  $("s-toasts").addEventListener("change", savePrefs);
-  $("s-hits").addEventListener("change", savePrefs);
-  $("s-autoapply").addEventListener("change", async () => {
-    state.settings.autoApplyDamage = $("s-autoapply").checked;
-    try {
-      await OBR.scene.setMetadata({ [SETTINGS_KEY]: state.settings });
-    } catch {
-      addLog("Could not save table settings (GM only).", "info");
-    }
-  });
-  $("s-resync").addEventListener("click", async () => {
-    await OBR.broadcast.sendMessage(CHANNEL, { type: "resync-bars" });
-    addLog("HP bars resynced.", "info");
-  });
-
-  // Install link
-  el.installLink.value = `${location.origin}/manifest.json`;
+function connectTurnControls() {
+  $("add-selected").addEventListener("click", () => addSelected().catch(() => setLog("Could not add selected tokens.")));
+  $("start-combat").addEventListener("click", () => applyTurnOp("start").catch(() => setLog("Could not start combat.")));
+  $("previous-turn").addEventListener("click", () => applyTurnOp("previous").catch(() => setLog("Could not change turns.")));
+  $("next-turn").addEventListener("click", () => applyTurnOp("next").catch(() => setLog("Could not change turns.")));
+  $("end-combat").addEventListener("click", () => applyTurnOp("end").catch(() => setLog("Could not end combat.")));
+  $("clear-order").addEventListener("click", () => clearOrder().catch(() => setLog("Could not clear initiative.")));
 }
 
 OBR.onReady(async () => {
-  state.role = await OBR.player.getRole();
-  state.ready = true;
-  el.badge.textContent = state.role === "GM" ? "GM" : "connected";
-  el.badge.classList.add("ok");
+  state.role = await OBR.player.getRole().catch(() => "PLAYER");
+  state.turn = readTurn(await OBR.scene.getMetadata().catch(() => ({})));
+  ui.connection.textContent = state.role === "GM" ? "GM" : "Connected";
+  ui.connection.classList.add("ready");
+  theme();
+  OBR.theme.onChange(theme);
 
-  await applyTheme();
-  OBR.theme.onChange(() => applyTheme());
-  try {
-    state.playerId = await OBR.player.getId();
-  } catch {
-    state.playerId = null;
-  }
-  await loadSettings();
-  wireUi();
-  wireTurns();
-  try {
-    state.turn = readTurn(await OBR.scene.getMetadata());
-  } catch {
-    state.turn = readTurn(null);
-  }
-  await refreshOrder();
-  addLog("Arcane Arena ready. Select your character token to begin.", "info");
-
-  // React to selection changes (targeting + active character)
-  OBR.player.onChange((player) => {
-    if (player.role !== state.role) {
-      state.role = player.role;
-      el.badge.textContent = state.role === "GM" ? "GM" : "connected";
-      refreshOrder().catch(() => {});
-    }
-    handleSelectionChange().catch(() => {});
+  $("edit-sheet").addEventListener("click", () => {
+    if (state.activeId) openStatblock(state.activeId).catch(() => setLog("Could not open the statblock."));
   });
+  $("damage-self").addEventListener("click", () => changeOwnHp("damage").catch(() => setLog("Could not update HP.")));
+  $("heal-self").addEventListener("click", () => changeOwnHp("heal").catch(() => setLog("Could not update HP.")));
+  $("cancel-target").addEventListener("click", cancelTargeting);
+  $("confirm-ac").addEventListener("click", () => applyAcPrompt().catch(() => setLog("Could not resolve that attack.")));
+  $("target-ac").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") applyAcPrompt().catch(() => {});
+  });
+  connectTabs();
+  connectTurnControls();
 
-  // Display state (character card, turn order) is re-read from the scene on
-  // a fixed interval and on every change event — no dirty flags to get wrong.
-  let syncing = false;
-  async function syncFromScene() {
-    if (syncing) return;
-    syncing = true;
-    try {
-      if (!(await OBR.scene.isReady())) return;
-      const wanted = (i) => Boolean(i.metadata?.[INITIATIVE_KEY]) || i.id === state.activeTokenId;
-      const items = await OBR.scene.items.getItems(wanted);
-      state.order = buildOrder(items.filter((i) => i.metadata?.[INITIATIVE_KEY]), state.role);
-      if (state.activeTokenId) {
-        const item = items.find((i) => i.id === state.activeTokenId);
-        if (!item) {
-          state.activeTokenId = null;
-          state.activeSheet = null;
-        } else {
-          const sheet = sheetFromItem(item);
-          if (JSON.stringify(sheet) !== JSON.stringify(state.activeSheet)) state.activeSheet = sheet;
-        }
-      }
-      renderCharCard();
-      renderAttacks();
-      renderTurns();
-    } catch {
-      /* scene switching — next pass will catch up */
-    } finally {
-      syncing = false;
-    }
-  }
-  OBR.scene.items.onChange(() => syncFromScene());
-  setInterval(syncFromScene, 1000);
-
-  // Shared settings can be changed by the GM
-  OBR.scene.onMetadataChange((meta) => {
-    const stored = meta?.[SETTINGS_KEY];
-    if (stored && typeof stored === "object") {
-      state.settings = { ...DEFAULT_SETTINGS, ...stored };
-      $("s-autoapply").checked = state.settings.autoApplyDamage;
-    }
-    state.turn = readTurn(meta);
+  OBR.player.onChange((player) => {
+    state.role = player.role || state.role;
+    ui.connection.textContent = state.role === "GM" ? "GM" : "Connected";
+    refreshScene().catch(() => {});
+  });
+  OBR.scene.items.onChange(() => refreshScene().catch(() => {}));
+  OBR.scene.onMetadataChange((metadata) => {
+    state.turn = readTurn(metadata);
     renderTurns();
   });
-
-  // Scene switches: reload the turn order
   OBR.scene.onReadyChange(async (ready) => {
-    if (!ready) return;
-    try {
-      state.turn = readTurn(await OBR.scene.getMetadata());
-    } catch {
+    if (ready) {
+      state.turn = readTurn(await OBR.scene.getMetadata().catch(() => ({})));
+      await refreshScene();
+    } else {
+      state.activeId = null;
+      state.activeItem = null;
+      state.sheet = null;
+      state.order = [];
       state.turn = readTurn(null);
+      cancelTargeting();
+      renderCharacter();
+      renderTurns();
     }
-    await refreshOrder();
   });
 
-  // Initial selection
-  await handleSelectionChange();
+  renderLog();
+  await refreshScene();
 });

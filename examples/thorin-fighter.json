@@ -1,39 +1,30 @@
 {
   "name": "Thorin Oakenshield",
-  "sheetType": "pc",
-  "maxHp": 44,
   "hp": 44,
+  "maxHp": 44,
   "tempHp": 0,
   "ac": 18,
-  "speed": 25,
   "initiativeBonus": 2,
-  "abilities": { "str": 16, "dex": 10, "con": 14, "int": 10, "wis": 12, "cha": 8 },
-  "saves": { "str": 5, "dex": 2, "con": 5, "int": 2, "wis": 4, "cha": -1 },
-  "showHpBar": true,
-  "playersSeeHpBar": true,
+  "playersSeeStats": true,
   "attacks": [
     {
       "name": "Greatsword",
       "kind": "attack",
       "toHit": 5,
-      "damage": [{ "dice": "2d6", "bonus": 3, "type": "slashing" }],
-      "range": "5 ft",
+      "damage": "2d6+3",
       "notes": "Versatile 1d10 two-handed"
     },
     {
       "name": "Handaxe",
       "kind": "attack",
       "toHit": 5,
-      "damage": [{ "dice": "1d6", "bonus": 3, "type": "slashing" }],
-      "range": "20/60 ft",
+      "damage": "1d6+3",
       "notes": "Light, thrown"
     },
     {
       "name": "Second Wind",
       "kind": "heal",
-      "damage": [{ "dice": "1d10", "bonus": 3, "type": "healing" }],
-      "range": "Self",
-      "notes": "Bonus action"
+      "damage": "1d10+3"
     }
   ]
 }
