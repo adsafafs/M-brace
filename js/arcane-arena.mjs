@@ -478,6 +478,20 @@ export function shouldFocusTurn(previous, next) {
   return Boolean(next?.active && next.currentId
     && (!previous?.active || previous.currentId !== next.currentId));
 }
+export function expandBounds(bounds, factor = 1.25) {
+  const safeFactor = Number.isFinite(factor) && factor > 0 ? factor : 1;
+  const center = bounds.center || {
+    x: (bounds.min.x + bounds.max.x) / 2,
+    y: (bounds.min.y + bounds.max.y) / 2,
+  };
+  const width = bounds.width * safeFactor;
+  const height = bounds.height * safeFactor;
+  return {
+    min: { x: center.x - width / 2, y: center.y - height / 2 },
+    max: { x: center.x + width / 2, y: center.y + height / 2 },
+    width, height, center,
+  };
+}
 export function buildOrder(items, role = "GM") {
   return (items || [])
     .filter((i) => isCombatant(i) && (role === "GM" || i.visible !== false))
@@ -974,7 +988,7 @@ function startPanelPage() {
       const entry = state.order.find((item) => item.id === tokenId);
       if (!entry || !OBR?.viewport?.animateToBounds || !OBR?.scene?.items?.getItemBounds) return;
       const bounds = await OBR.scene.items.getItemBounds([tokenId]);
-      await OBR.viewport.animateToBounds(bounds);
+      await OBR.viewport.animateToBounds(expandBounds(bounds, 1.25));
       // Selecting the active token supplies Owlbear's map highlight locally.
       await OBR.player.select([tokenId], true);
     } catch (err) { warn("Could not focus the active turn", err); }

@@ -11,6 +11,7 @@ import {
   buildCharacterList,
   buildOrder,
   chooseCharacterId,
+  expandBounds,
   formatActionLines,
   formatDamageParts,
   normalizeSheet,
@@ -191,6 +192,14 @@ test("turn order is sorted by initiative and includes privacy-aware sheet stats"
   const playerOrder = buildOrder(items, "PLAYER");
   assert.deepEqual([playerOrder[0].hp, playerOrder[0].maxHp, playerOrder[0].ac], [null, null, null]);
   assert.equal(playerOrder[0].privateStats, true);
+});
+
+test("camera target bounds add a little framing without moving the center", () => {
+  assert.deepEqual(expandBounds({
+    min: { x: 10, y: 20 }, max: { x: 50, y: 60 }, width: 40, height: 40, center: { x: 30, y: 40 },
+  }), {
+    min: { x: 5, y: 15 }, max: { x: 55, y: 65 }, width: 50, height: 50, center: { x: 30, y: 40 },
+  });
 });
 
 test("camera focus triggers only when a new active turn begins", () => {
