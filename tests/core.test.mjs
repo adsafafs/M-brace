@@ -17,6 +17,7 @@ import {
   parseDice,
   readTurn,
   rollDamage,
+  shouldFocusTurn,
 } from "../js/arcane-arena.mjs";
 
 test("dice parser accepts flat and multi-die expressions", () => {
@@ -175,6 +176,13 @@ test("turn order is sorted by initiative and includes privacy-aware sheet stats"
   const playerOrder = buildOrder(items, "PLAYER");
   assert.deepEqual([playerOrder[0].hp, playerOrder[0].maxHp, playerOrder[0].ac], [null, null, null]);
   assert.equal(playerOrder[0].privateStats, true);
+});
+
+test("camera focus triggers only when a new active turn begins", () => {
+  assert.equal(shouldFocusTurn({ active: false, currentId: null }, { active: true, currentId: "a" }), true);
+  assert.equal(shouldFocusTurn({ active: true, currentId: "a" }, { active: true, currentId: "b" }), true);
+  assert.equal(shouldFocusTurn({ active: true, currentId: "a" }, { active: true, currentId: "a" }), false);
+  assert.equal(shouldFocusTurn({ active: true, currentId: "a" }, { active: false, currentId: null }), false);
 });
 
 test("turn order wraps rounds in either direction", () => {

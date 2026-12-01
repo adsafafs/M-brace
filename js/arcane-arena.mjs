@@ -468,6 +468,10 @@ export function buildCharacterList(items, role = "GM") {
 export function chooseCharacterId(characters, previousId) {
   return characters?.some((item) => item.id === previousId) ? previousId : characters?.[0]?.id ?? null;
 }
+export function shouldFocusTurn(previous, next) {
+  return Boolean(next?.active && next.currentId
+    && (!previous?.active || previous.currentId !== next.currentId));
+}
 export function buildOrder(items, role = "GM") {
   return (items || [])
     .filter((i) => isCombatant(i) && (role === "GM" || i.visible !== false))
@@ -959,6 +963,24 @@ function startPanelPage() {
     const res = await mutateSheet(state.token.id, [{ op, n }]);
     setLog(`${op === "damage" ? "Damage" : "Heal"} ${n} on ${sheet.name} · ${hpStatus(res)}`, op === "damage" ? "miss" : "heal");
   }
+  async function focusTurnToken(tokenId) {
+    try {
+      const entry = state.order.find((item) => item.id === tokenId);
+      if (!entry) return;
+      const token = await getItem(tokenId);
+      if (!token?.position || !OBR?.viewport?.animateTo) return;
+      const scale = await OBR.viewport.getScale();
+      await OBR.viewport.animateTo({ position: token.position, scale });
+      // Selecting the active token supplies Owlbear's map highlight locally.
+      await OBR.player.select([tokenId], true);
+    } catch (err) { warn("Could not focus the active turn", err); }
+  }
+  function updateTurn(meta) {
+    const previous = state.turn;
+    state.turn = readTurn(meta);
+    renderTurns();
+    if (shouldFocusTurn(previous, state.turn)) focusTurnToken(state.turn.currentId);
+  }
   async function refreshScene() {
     try {
       if (!(await OBR?.scene?.isReady?.())) return;
@@ -1051,11 +1073,12 @@ function startPanelPage() {
         refreshScene();
       });
       OBR.scene?.items?.onChange?.(refreshScene);
-      OBR.scene?.onMetadataChange?.((meta) => { state.turn = readTurn(meta); renderTurns(); });
+      OBR.scene?.onMetadataChange?.(updateTurn);
       OBR.scene?.onReadyChange?.(async (ready) => {
         if (ready) {
           state.turn = readTurn(await OBR.scene.getMetadata().catch(() => ({})));
           await refreshScene();
+          if (state.turn.active && state.turn.currentId) await focusTurnToken(state.turn.currentId);
         } else {
           state.token = null; state.order = []; state.turn = { ...EMPTY_TURN };
           cancelTargeting(); renderCharacter(); renderTurns();
@@ -1064,6 +1087,7 @@ function startPanelPage() {
     }
     renderLog();
     await refreshScene();
+    if (state.turn.active && state.turn.currentId) await focusTurnToken(state.turn.currentId);
   });
 }
 // ------------------------------- statblock editor page
