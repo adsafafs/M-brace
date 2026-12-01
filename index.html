@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
@@ -8,117 +8,82 @@
     <link rel="stylesheet" href="./css/panel.css" />
   </head>
   <body>
-    <header id="app-header">
-      <div class="brand">ARCANE ARENA<span class="brand-sub">5e Combat</span></div>
-      <div id="conn-badge" class="conn-badge">…</div>
+    <header class="app-header">
+      <div>
+        <strong>ARCANE ARENA</strong>
+        <span class="subtitle">Token sheets · attacks · turns</span>
+      </div>
+      <span id="connection" class="badge">Connecting…</span>
     </header>
 
-    <!-- Active character: who you are playing right now -->
-    <section id="char-card">
-      <div id="char-empty" class="char-empty">
-        <b>Select your token</b> on the map to play it here.<br />
-        No statblock yet? Right-click the token → <b>Add Statblock</b>.
-      </div>
-      <div id="char-main" class="char-main hidden">
-        <div class="char-top">
-          <div id="char-name" class="char-name">—</div>
-          <button id="edit-statblock" class="btn-small" title="Edit this token's statblock (or right-click the token)">Edit ✎</button>
-        </div>
-        <div class="char-chips">
-          <span id="chip-ac" class="chip chip-ac">AC —</span>
-          <span id="chip-hp" class="chip chip-hp">HP —</span>
-          <span id="chip-init" class="chip">INIT —</span>
-        </div>
-        <div class="hpbar"><div id="hpbar-fill" class="hpbar-fill"></div></div>
-        <div id="char-sub" class="char-sub"></div>
-      </div>
-    </section>
-
-    <nav id="tabs">
-      <button data-tab="combat" class="tab-btn active">Combat</button>
-      <button data-tab="turns" class="tab-btn">Turns</button>
-      <button data-tab="settings" class="tab-btn">Setup</button>
+    <nav class="tabs" aria-label="Main sections">
+      <button class="tab-button active" data-tab="combat">Combat</button>
+      <button class="tab-button" data-tab="turns">Turns</button>
     </nav>
 
     <main>
-      <!-- ============ COMBAT ============ -->
       <section id="tab-combat" class="tab active">
-        <div class="seg" id="roll-mode">
-          <button data-mode="normal" class="active">Normal</button>
-          <button data-mode="advantage">Advantage</button>
-          <button data-mode="disadvantage">Disadvantage</button>
-        </div>
-
-        <div id="targeting" class="banner banner-target hidden">
-          <div id="targeting-text">Pick a target: click a token on the map</div>
-          <button id="cancel-targeting" class="btn-small">Cancel</button>
-        </div>
-
-        <div id="ac-prompt" class="banner banner-ac hidden">
-          <div class="ac-row">
-            <span id="ac-prompt-label">Target AC</span>
-            <input id="ac-input" type="number" min="1" max="40" value="13" />
-            <button id="ac-confirm" class="btn-small btn-primary">Roll</button>
+        <section class="card">
+          <div id="selection-empty" class="empty">
+            Select one token on the map. Right-click it to add or edit its statblock.
           </div>
+          <div id="selection-card" class="hidden">
+            <div class="card-heading">
+              <div>
+                <h1 id="character-name">—</h1>
+                <div id="character-meta" class="muted"></div>
+              </div>
+              <button id="edit-sheet" class="button small">Edit sheet</button>
+            </div>
+            <div id="character-stats" class="stats"></div>
+            <div class="meter"><div id="hp-fill" class="meter-fill"></div></div>
+            <div class="hp-controls">
+              <label class="amount-label" for="hp-amount">HP change</label>
+              <input id="hp-amount" type="number" min="1" value="1" />
+              <button id="damage-self" class="button danger">Damage</button>
+              <button id="heal-self" class="button good">Heal</button>
+            </div>
+            <h2 class="section-title">Attacks</h2>
+            <div id="attacks" class="attacks"></div>
+          </div>
+        </section>
+
+        <div id="targeting" class="notice hidden">
+          <span id="targeting-text">Choose a target on the map.</span>
+          <button id="cancel-target" class="button small">Cancel</button>
+        </div>
+        <div id="ac-prompt" class="notice hidden">
+          <label for="target-ac">Target has no statblock. AC</label>
+          <input id="target-ac" type="number" min="0" max="60" value="10" />
+          <button id="confirm-ac" class="button primary small">Roll</button>
         </div>
 
-        <div id="attacks-list" class="attacks-list"></div>
-
-        <h3 class="section-title">Combat Log</h3>
-        <div id="log" class="log"></div>
+        <section class="card log-card">
+          <h2 class="section-title">Combat log</h2>
+          <div id="combat-log" class="log empty">No rolls yet.</div>
+        </section>
       </section>
 
-      <!-- ============ TURNS ============ -->
       <section id="tab-turns" class="tab">
-        <div id="turn-status" class="turn-status">
-          <div id="turn-round" class="turn-round">No combat running</div>
-          <div id="turn-who" class="turn-who">Add tokens, then press Start.</div>
-        </div>
-        <div class="row-btns turn-controls">
-          <button id="t-start" class="btn btn-primary">Start combat</button>
-          <button id="t-prev" class="btn" title="Previous turn">◀</button>
-          <button id="t-next" class="btn btn-primary">Next turn ▶</button>
-          <button id="t-end" class="btn btn-danger" title="End combat">End</button>
-        </div>
-        <div class="row-btns">
-          <button id="t-add" class="btn" title="Roll initiative for the selected tokens and add them">+ Add selected</button>
-          <button id="t-roll" class="btn" title="Re-roll initiative">Roll all</button>
-          <button id="t-clear" class="btn btn-danger" title="Remove everyone from the order">Clear</button>
-        </div>
-        <div id="turn-list" class="turn-list"></div>
-        <p class="hint">
-          Tip: select everyone, right-click → <b>Add to Initiative</b> (<b>I</b>). Click a name to focus the camera on it.
-        </p>
-      </section>
-
-      <!-- ============ SETUP ============ -->
-      <section id="tab-settings" class="tab">
-        <h3 class="section-title">Where things live</h3>
-        <ul class="howto">
-          <li><b>Right-click a token</b> → <b>Hit points</b> (quick −/+), <b>Edit Statblock</b> <kbd>E</kbd>, <b>Add to Initiative</b> <kbd>I</kbd></li>
-          <li><b>Statblock</b> → stats, attacks, conditions, monster templates, JSON import/export, AI prompt</li>
-          <li><b>Combat tab</b> → your attacks; click one, then click a target on the map</li>
-          <li><b>Turns tab</b> → initiative order, Next turn, camera follows automatically</li>
-        </ul>
-
-        <h3 class="section-title">My Setup</h3>
-        <label class="check"><input id="s-follow" type="checkbox" checked /> Camera follows the active turn</label>
-        <label class="check"><input id="s-toasts" type="checkbox" checked /> Turn notifications</label>
-        <label class="check"><input id="s-hits" type="checkbox" checked /> Hit / miss notifications</label>
-
-        <h3 class="section-title">Table Settings <span class="gm-tag">(GM)</span></h3>
-        <label class="check"><input id="s-autoapply" type="checkbox" checked /> Auto-apply damage to HP</label>
-        <p class="hint">When off, rolls only show numbers — the GM tracks HP manually.</p>
-        <div class="row-btns"><button id="s-resync" class="btn">Resync HP bars</button></div>
-
-        <h3 class="section-title">Install link</h3>
-        <p class="hint">Use this URL when adding the extension in Owlbear Rodeo (Profile → Add Extension):</p>
-        <input id="install-link" type="text" readonly />
-
-        <p class="hint about">
-          Arcane Arena is an open-source D&D 5e combat addon for Owlbear Rodeo. Dice are rolled
-          locally on your device; only results are shared.
-        </p>
+        <section class="card">
+          <div class="turn-status">
+            <strong id="turn-round">No combat running</strong>
+            <span id="turn-current" class="muted">Add tokens, then start.</span>
+          </div>
+          <div class="button-row">
+            <button id="add-selected" class="button">Add selected</button>
+            <button id="start-combat" class="button primary">Start</button>
+            <button id="previous-turn" class="button" title="Previous turn">◀</button>
+            <button id="next-turn" class="button primary">Next ▶</button>
+            <button id="end-combat" class="button danger">End</button>
+          </div>
+          <div class="button-row">
+            <button id="clear-order" class="button quiet">Clear order</button>
+          </div>
+          <h2 class="section-title">Initiative</h2>
+          <div id="turn-list" class="turn-list empty">No combatants yet.</div>
+          <p class="hint">Initiative is rolled when tokens are added. The GM controls the turn pointer.</p>
+        </section>
       </section>
     </main>
 

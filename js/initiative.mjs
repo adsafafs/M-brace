@@ -1,218 +1,134 @@
-/**
- * Arcane Arena — initiative & turn order
- *
- * Model:
- *  - Each combatant token carries `INITIATIVE_KEY` metadata
- *    ({ initiative, tiebreak }). Because it lives on the item it moves with
- *    the token and disappears when the token is deleted.
- *  - The scene carries `TURN_KEY` metadata ({ active, round, currentId }).
- *
- * Turn advancement is always computed by the GM (so hidden creatures are
- * never skipped by a player who can't see them); players send turn-ops over
- * the broadcast channel.
- */
+/** Initiative and turn order. Initiative lives on tokens; the pointer lives on the scene. */
 import OBR, { isImage } from "./vendor/obr-sdk.mjs";
-import { CHANNEL, INITIATIVE_KEY, SHEET_KEY, TURN_KEY } from "./shared/constants.mjs";
+import { CHANNEL, INITIATIVE_KEY, TURN_KEY } from "./shared/constants.mjs";
 import { sheetFromItem } from "./shared/model.mjs";
 import { rollDie } from "./shared/dice.mjs";
-import { patchItemMetadata, writeSceneMetadata } from "./store.mjs";
+import { advance, EMPTY_TURN, readTurn } from "./shared/turn-order.mjs";
 
-export const EMPTY_TURN = Object.freeze({ active: false, round: 0, currentId: null });
+export { advance, EMPTY_TURN, readTurn };
 
-/** Read the turn pointer out of scene metadata */
-export function readTurn(meta) {
-  const raw = meta?.[TURN_KEY];
-  if (!raw || typeof raw !== "object") return { ...EMPTY_TURN };
-  return {
-    active: Boolean(raw.active),
-    round: Number.isFinite(raw.round) ? raw.round : 0,
-    currentId: typeof raw.currentId === "string" ? raw.currentId : null,
-  };
+export function tokenName(item, sheet = sheetFromItem(item)) {
+  return sheet?.name || item?.name || item?.text?.plainText || "Unnamed";
 }
 
-/** Is this item a combatant (has an initiative entry)? */
 export function isCombatant(item) {
-  return isImage(item) && !item.attachedTo && Boolean(item.metadata?.[INITIATIVE_KEY]);
+  return isImage(item) && !item.attachedTo && Number.isFinite(item.metadata?.[INITIATIVE_KEY]?.initiative);
 }
 
-/** Display name for a token: sheet name, else item name/text */
-export function tokenName(item, sheet = null) {
-  return (sheet && sheet.name) || item.name || item.text?.plainText || "Unnamed";
-}
-
-/**
- * Build the sorted turn order from a list of scene items.
- * Players never see hidden tokens (OBR filters them), but we also filter
- * defensively on `visible`.
- */
 export function buildOrder(items, role = "GM") {
-  const out = [];
-  for (const item of items) {
-    if (!isCombatant(item)) continue;
-    if (role !== "GM" && item.visible === false) continue;
-    const entry = item.metadata[INITIATIVE_KEY];
-    const sheet = sheetFromItem(item);
-    out.push({
-      id: item.id,
-      item,
-      sheet,
-      name: tokenName(item, sheet),
-      initiative: Number.isFinite(entry.initiative) ? entry.initiative : 0,
-      tiebreak: Number.isFinite(entry.tiebreak) ? entry.tiebreak : sheet?.abilities?.dex ?? 10,
-      hidden: item.visible === false,
-      ownerId: item.createdUserId,
-    });
-  }
-  out.sort((a, b) => b.initiative - a.initiative || b.tiebreak - a.tiebreak || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
-  return out;
+  return (items || [])
+    .filter((item) => isCombatant(item) && (role === "GM" || item.visible !== false))
+    .map((item) => {
+      const sheet = sheetFromItem(item);
+      return {
+        id: item.id,
+        name: tokenName(item, sheet),
+        initiative: item.metadata[INITIATIVE_KEY].initiative,
+        hidden: item.visible === false,
+      };
+    })
+    .sort((a, b) => b.initiative - a.initiative || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 }
 
-/** Fetch every item and build the order */
-export async function fetchOrder(role = "GM") {
-  const items = await OBR.scene.items.getItems((item) => Boolean(item.metadata?.[INITIATIVE_KEY]));
-  return buildOrder(items, role);
+async function role() {
+  return OBR.player.getRole().catch(() => "PLAYER");
 }
 
-/** Roll initiative for a sheet (d20 + initiative bonus) */
-export function rollInitiative(sheet) {
-  const d20 = rollDie(20);
-  const bonus = sheet?.initiativeBonus ?? 0;
-  return { d20, bonus, total: d20 + bonus };
+function idsFrom(itemsOrIds) {
+  return [...new Set((itemsOrIds || []).map((item) => typeof item === "string" ? item : item?.id).filter(Boolean))];
 }
 
-function entryFor(item, initiative) {
-  const sheet = sheetFromItem(item);
-  return {
-    initiative,
-    tiebreak: sheet?.abilities?.dex ?? 10,
-  };
-}
-
-/**
- * Add tokens to the initiative order, rolling for each.
- * Returns the rolls as [{ id, name, d20, bonus, total }].
- */
-export async function addToInitiative(items) {
-  const rolls = [];
-  for (const item of items) {
-    const sheet = sheetFromItem(item);
-    const roll = rollInitiative(sheet);
-    rolls.push({ id: item.id, name: tokenName(item, sheet), ...roll });
-    await patchItemMetadata(item.id, { [INITIATIVE_KEY]: entryFor(item, roll.total) });
-  }
-  return rolls;
-}
-
-/** Re-roll initiative for tokens that are already combatants */
-export async function rerollInitiative(items) {
-  return addToInitiative(items);
-}
-
-/** Set an explicit initiative value on a token */
-export async function setInitiative(item, value) {
-  const n = Number(value);
-  if (!Number.isFinite(n)) return "none";
-  return patchItemMetadata(item.id, { [INITIATIVE_KEY]: entryFor(item, Math.trunc(n)) });
-}
-
-/** Remove tokens from the order */
-export async function removeFromInitiative(ids) {
-  return patchItemMetadata(ids, { [INITIATIVE_KEY]: null });
-}
-
-/* ------------------------------------------------------------- turn ops */
-
-/** Pure: compute the next turn state */
-export function advance(turn, order, direction = 1) {
-  if (!order.length) return { ...EMPTY_TURN };
-  const idx = order.findIndex((c) => c.id === turn.currentId);
-  if (idx === -1) {
-    // Pointer lost (token deleted) — restart at the top of this round
-    return { active: true, round: Math.max(1, turn.round || 1), currentId: order[0].id };
-  }
-  let next = idx + direction;
-  let round = turn.round || 1;
-  if (next >= order.length) {
-    next = 0;
-    round += 1;
-  } else if (next < 0) {
-    next = order.length - 1;
-    round = Math.max(1, round - 1);
-  }
-  return { active: true, round, currentId: order[next].id };
-}
-
-/**
- * Apply a turn op. GMs compute and write directly; players forward the op
- * to the GM. Ops: "start" | "next" | "prev" | "end".
- */
-export async function turnOp(op) {
-  let role = "PLAYER";
+async function requestInitiative(action, ids) {
+  if (!ids.length) return { status: "none", rolls: [] };
+  if (await role() === "GM") return applyInitiativeRequest({ action, ids });
   try {
-    role = await OBR.player.getRole();
-  } catch {
-    /* player */
+    await OBR.broadcast.sendMessage(CHANNEL, { type: "initiative-op", action, ids }, { destination: "REMOTE" });
+    return { status: "pending", rolls: [] };
+  } catch (error) {
+    return { status: "error", error, rolls: [] };
   }
-  if (role !== "GM") {
-    await OBR.broadcast.sendMessage(CHANNEL, { type: "turn-op", op }).catch(() => {});
-    return "fallback";
-  }
-  return applyTurnOp(op);
 }
 
-/** GM-side implementation of a turn op */
-export async function applyTurnOp(op) {
-  const [meta, order] = await Promise.all([OBR.scene.getMetadata(), fetchOrder("GM")]);
-  const turn = readTurn(meta);
+export function addToInitiative(itemsOrIds) {
+  return requestInitiative("add", idsFrom(itemsOrIds));
+}
+
+export function removeFromInitiative(itemsOrIds) {
+  return requestInitiative("remove", idsFrom(itemsOrIds));
+}
+
+/** GM-side handler for add/remove requests. Always reads the current scene items. */
+export async function applyInitiativeRequest(request) {
+  if (await role() !== "GM") return { status: "denied", rolls: [] };
+  const ids = idsFrom(request?.ids);
+  if (!ids.length || !["add", "remove"].includes(request?.action)) return { status: "none", rolls: [] };
+
+  const rolls = [];
+  await OBR.scene.items.updateItems(
+    (item) => ids.includes(item.id),
+    (drafts) => {
+      for (const draft of drafts) {
+        const metadata = draft.metadata || (draft.metadata = {});
+        if (request.action === "remove") {
+          delete metadata[INITIATIVE_KEY];
+          continue;
+        }
+        if (!isImage(draft) || draft.attachedTo || metadata[INITIATIVE_KEY]) continue;
+
+        const sheet = sheetFromItem(draft);
+        const d20 = rollDie(20);
+        const bonus = sheet?.initiativeBonus ?? 0;
+        const total = d20 + bonus;
+        metadata[INITIATIVE_KEY] = { initiative: total };
+        rolls.push({ id: draft.id, name: tokenName(draft, sheet), d20, bonus, total });
+      }
+    }
+  );
+  return { status: "applied", rolls };
+}
+
+export async function applyTurnOp(action) {
+  if (await role() !== "GM") return { status: "denied" };
+  const [metadata, items] = await Promise.all([
+    OBR.scene.getMetadata(),
+    OBR.scene.items.getItems((item) => Boolean(item.metadata?.[INITIATIVE_KEY])),
+  ]);
+  const turn = readTurn(metadata);
+  const order = buildOrder(items, "GM");
   let next;
-  switch (op) {
+
+  switch (action) {
     case "start":
-      if (!order.length) return "none";
-      next = { active: true, round: 1, currentId: order[0].id };
+      next = order.length ? { active: true, round: 1, currentId: order[0].id } : { ...EMPTY_TURN };
       break;
     case "next":
-      next = turn.active ? advance(turn, order, 1) : { active: true, round: 1, currentId: order[0]?.id ?? null };
+      next = turn.active ? advance(turn, order, 1) : order.length ? { active: true, round: 1, currentId: order[0].id } : { ...EMPTY_TURN };
       break;
-    case "prev":
+    case "previous":
       next = turn.active ? advance(turn, order, -1) : turn;
       break;
     case "end":
       next = { ...EMPTY_TURN };
       break;
     default:
-      return "none";
+      return { status: "none" };
   }
-  if (next.active && !next.currentId) next = { ...EMPTY_TURN };
-  return writeSceneMetadata(TURN_KEY, next);
+
+  await OBR.scene.setMetadata({ [TURN_KEY]: next });
+  return { status: "applied", turn: next };
 }
 
-/**
- * GM housekeeping: if the current combatant vanished (token deleted or
- * removed from the order) move the pointer to a valid combatant, or end the
- * combat when nobody is left.
- */
+/** Keep an active pointer valid if the GM removes a combatant or deletes its token. */
 export async function repairTurn(items) {
-  const meta = await OBR.scene.getMetadata();
-  const turn = readTurn(meta);
+  if (await role() !== "GM") return;
+  const metadata = await OBR.scene.getMetadata().catch(() => ({}));
+  const turn = readTurn(metadata);
   if (!turn.active) return;
+
   const order = buildOrder(items, "GM");
   if (!order.length) {
-    await writeSceneMetadata(TURN_KEY, { ...EMPTY_TURN });
-    return;
+    await OBR.scene.setMetadata({ [TURN_KEY]: { ...EMPTY_TURN } }).catch(() => {});
+  } else if (!order.some((entry) => entry.id === turn.currentId)) {
+    await OBR.scene.setMetadata({ [TURN_KEY]: advance(turn, order, 1) }).catch(() => {});
   }
-  if (!order.some((c) => c.id === turn.currentId)) {
-    await writeSceneMetadata(TURN_KEY, advance(turn, order, 1));
-  }
-}
-
-/** Can this player drive the turn order right now? */
-export function canControlTurn(role, playerId, turn, order) {
-  if (role === "GM") return true;
-  const current = order.find((c) => c.id === turn.currentId);
-  return Boolean(current && current.ownerId === playerId);
-}
-
-/** Does this token have a sheet? (helper for menus) */
-export function hasSheet(item) {
-  return Boolean(item?.metadata?.[SHEET_KEY]);
 }

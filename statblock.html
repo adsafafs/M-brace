@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
@@ -7,131 +7,40 @@
     <link rel="icon" type="image/svg+xml" href="./icons/action.svg" />
     <link rel="stylesheet" href="./css/panel.css" />
   </head>
-  <body class="statblock">
-    <!-- Sticky top: identity + hit points + the three numbers you touch every round -->
-    <header class="sb-top">
-      <div class="sb-header">
-        <input id="sb-name" class="sb-name" type="text" maxlength="48" placeholder="Name" />
-        <select id="sb-type" class="sb-type" title="PC or NPC">
-          <option value="pc">PC</option>
-          <option value="npc">NPC</option>
-        </select>
-        <button id="sb-close" class="btn-small" title="Close (Esc)">✕</button>
+  <body class="editor-page">
+    <header class="app-header">
+      <div>
+        <strong>STATBLOCK</strong>
+        <span class="subtitle">A few fields, kept on the token</span>
       </div>
-
-      <section class="sb-hpstrip">
-        <div class="sb-hp-row">
-          <button id="sb-dmg" class="hpbtn hpbtn-dmg" title="Damage (Enter)">−</button>
-          <div class="sb-hp-center">
-            <div class="sb-hp-big">
-              <span id="sb-hp-now">—</span><span class="sb-hp-sep">/</span><span id="sb-hp-max-view">—</span>
-              <span id="sb-temp-view" class="sb-temp-view hidden"></span>
-            </div>
-            <div class="hpbar"><div id="sb-hpbar" class="hpbar-fill"></div></div>
-            <div id="sb-health-word" class="sb-health-word"></div>
-          </div>
-          <button id="sb-heal" class="hpbtn hpbtn-heal" title="Heal (Shift+Enter)">+</button>
-        </div>
-        <div class="sb-hp-amount">
-          <span>by</span>
-          <input id="sb-amount" type="number" min="0" value="1" />
-          <span class="sb-hp-quick"><button data-amt="1">1</button><button data-amt="5">5</button><button data-amt="10">10</button></span>
-          <span class="sb-status" id="sb-status"></span>
-        </div>
-      </section>
-
-      <div class="sb-quick">
-        <label class="sb-quick-cell" title="Armor Class">AC<input id="sb-ac" type="number" min="0" max="40" /></label>
-        <label class="sb-quick-cell" title="Current hit points">HP<input id="sb-hp" type="number" min="0" /></label>
-        <label class="sb-quick-cell" title="Maximum hit points">Max<input id="sb-maxhp" type="number" min="1" /></label>
-        <label class="sb-quick-cell" title="Temporary hit points">Temp<input id="sb-temphp" type="number" min="0" /></label>
-        <label class="sb-quick-cell sb-quick-init" title="Initiative (blank = not in the turn order)">
-          Init
-          <span class="sb-init-wrap">
-            <input id="sb-initiative" type="number" placeholder="—" />
-            <button id="sb-roll-init" class="btn-small" title="Roll d20 + bonus">🎲</button>
-          </span>
-        </label>
-      </div>
-
-      <nav class="sb-tabs">
-        <button data-sbtab="stats" class="sb-tab active">Stats</button>
-        <button data-sbtab="attacks" class="sb-tab">Attacks</button>
-        <button data-sbtab="data" class="sb-tab">Data</button>
-      </nav>
+      <button id="close-editor" class="button small" title="Close">Close</button>
     </header>
 
-    <main class="sb-main">
-      <!-- ============ STATS ============ -->
-      <section id="sbtab-stats" class="sbtab active">
-        <div class="grid3">
-          <label>Speed (ft)<input id="sb-speed" type="number" min="0" /></label>
-          <label>Init bonus<input id="sb-init" type="number" /></label>
-          <label>&nbsp;<button id="sb-leave-init" class="btn btn-danger hidden" title="Remove from the turn order">Leave order</button></label>
-        </div>
+    <main class="editor-main">
+      <label>Name<input id="sheet-name" type="text" maxlength="48" /></label>
+      <div class="editor-grid">
+        <label>Current HP<input id="sheet-hp" type="number" min="0" max="9999" /></label>
+        <label>Max HP<input id="sheet-max-hp" type="number" min="1" max="9999" /></label>
+        <label>Temp HP<input id="sheet-temp-hp" type="number" min="0" max="999" /></label>
+        <label>Armor class<input id="sheet-ac" type="number" min="0" max="60" /></label>
+        <label>Initiative bonus<input id="sheet-initiative" type="number" min="-20" max="20" /></label>
+      </div>
+      <label class="editor-check"><input id="sheet-public" type="checkbox" /> Players can see HP, AC, and attacks</label>
 
-        <h4 class="section-title">Abilities</h4>
-        <div class="grid3 sb-abilities" id="sb-abilities"></div>
-        <details class="details">
-          <summary>Save bonuses (blank = ability modifier)</summary>
-          <div class="grid3" id="sb-saves"></div>
-        </details>
-
-        <h4 class="section-title">Conditions</h4>
-        <div id="sb-conditions" class="chips"></div>
-
-        <h4 class="section-title">Visibility</h4>
-        <div class="checks">
-          <label class="check"><input id="sb-showbar" type="checkbox" /> Show HP bar under the token</label>
-          <label class="check"><input id="sb-playersbar" type="checkbox" /> Players can see HP, AC and exact numbers</label>
-        </div>
-
-        <div class="row-btns">
-          <button id="sb-remove" class="btn btn-danger">Remove statblock</button>
-        </div>
-      </section>
-
-      <!-- ============ ATTACKS ============ -->
-      <section id="sbtab-attacks" class="sbtab">
-        <div id="sb-attacks" class="sb-attacks"></div>
-        <div class="row-btns">
-          <button id="sb-add-attack" class="btn btn-primary">+ New attack</button>
-        </div>
-        <h4 class="section-title">Add from library</h4>
-        <div class="sb-lib-row">
-          <select id="sb-preset"></select>
-          <button id="sb-preset-add" class="btn">Add</button>
-        </div>
-        <p class="hint">Weapons, cantrips, spells, heals and monster attacks with 5e defaults. Adjust to-hit and damage after adding.</p>
-      </section>
-
-      <!-- ============ DATA ============ -->
-      <section id="sbtab-data" class="sbtab">
-        <h4 class="section-title">Monster template</h4>
-        <div class="sb-lib-row">
-          <select id="sb-template"></select>
-          <button id="sb-template-apply" class="btn">Apply</button>
-        </div>
-        <p class="hint">Replaces this statblock with a ready 5e monster (HP, AC, abilities and attacks).</p>
-
-        <h4 class="section-title">Import / Export JSON</h4>
-        <textarea id="io-text" rows="7" spellcheck="false" placeholder='{ "name": "…", "maxHp": 20, "ac": 14, "attacks": [ … ] }'></textarea>
-        <div class="row-btns">
-          <button id="io-import" class="btn btn-primary">Import</button>
-          <button id="io-export" class="btn">Export</button>
-          <button id="io-copy" class="btn">Copy</button>
-          <button id="io-download" class="btn">Download</button>
-          <label class="file-label btn">Open file…<input id="io-file" type="file" accept="application/json,.json" /></label>
-        </div>
-        <div id="io-status" class="io-status"></div>
-
-        <details class="details">
-          <summary>Ask an AI to build this character</summary>
-          <p class="hint">Copy the prompt, paste it into any chatbot, fill in the two brackets, then paste the JSON it returns above and press Import.</p>
-          <div class="row-btns"><button id="copy-prompt" class="btn">Copy AI prompt</button></div>
-          <pre id="llm-prompt" class="prompt-text"></pre>
-        </details>
-      </section>
+      <label for="sheet-attacks">Attacks and actions</label>
+      <textarea id="sheet-attacks" rows="10" spellcheck="false"></textarea>
+      <p class="hint">
+        One per line: <code>Name | attack | +5 | 1d8+3</code>,
+        <code>Name | heal | | 1d4+3</code>, or
+        <code>Name | manual | | 8d6 | note</code>.
+        Dice can include multiple terms, such as <code>2d6+1d4+3</code>.
+      </p>
+      <p class="hint">Legacy saving-throw actions are kept as manual actions. Resolve those at the table.</p>
+      <div id="editor-status" class="status" role="status"></div>
+      <div class="button-row editor-actions">
+        <button id="save-sheet" class="button primary">Save</button>
+        <button id="remove-sheet" class="button danger">Remove statblock</button>
+      </div>
     </main>
 
     <script type="module" src="./js/statblock.mjs"></script>
