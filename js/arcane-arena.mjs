@@ -611,20 +611,16 @@ export async function openStatblock(tokenId, anchorElementId = null) {
   }
   await OBR.popover.open(popover);
 }
-export async function openCharacter(tokenId, anchorElementId = null) {
-  const popover = {
+export async function openCharacter(tokenId) {
+  // Do not anchor this popover to the context-menu element: Owlbear removes
+  // that transient element as soon as the menu closes, which also dismisses
+  // anything anchored to it. Opening without an element anchor gives the
+  // character panel its own floating popover lifecycle.
+  await OBR.popover.open({
     id: `${ID}/character/${encodeURIComponent(tokenId)}`,
     url: `${new URL("../index.html", import.meta.url).href}?character=${encodeURIComponent(tokenId)}`,
     width: 380, height: 640,
-  };
-  if (anchorElementId) {
-    Object.assign(popover, {
-      anchorElementId, anchorReference: "ELEMENT",
-      anchorOrigin: { horizontal: "RIGHT", vertical: "TOP" },
-      transformOrigin: { horizontal: "LEFT", vertical: "TOP" },
-    });
-  }
-  await OBR.popover.open(popover);
+  });
 }
 const tokenFilter = [
   { key: "layer", value: "CHARACTER", coordinator: "||" },
@@ -653,9 +649,9 @@ export async function registerContextMenus() {
       icon: asset("../icons/statblock.svg"), label: "Open Character",
       filter: { max: 1, every: tokenFilter },
     }],
-    onClick: (ctx, elementId) => {
+    onClick: (ctx) => {
       const token = ctx.items?.[0];
-      if (token) openCharacter(token.id, elementId).catch(() => notify("Could not open the character panel.", "ERROR"));
+      if (token) openCharacter(token.id).catch(() => notify("Could not open the character panel.", "ERROR"));
     },
   });
   await OBR.contextMenu.create({
