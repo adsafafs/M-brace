@@ -1,10 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseDice, rollDamage } from "../js/shared/dice.mjs";
-import { formatActionLines, parseActionLines } from "../js/shared/attacks.mjs";
-import { applyDamage, applyHealing, applySheetOps, normalizeSheet } from "../js/shared/model.mjs";
-import { advance, readTurn } from "../js/shared/turn-order.mjs";
-import { TURN_KEY } from "../js/shared/constants.mjs";
+import {
+  TURN_KEY,
+  advance,
+  applyDamage,
+  applyHealing,
+  applySheetOps,
+  formatActionLines,
+  normalizeSheet,
+  parseActionLines,
+  parseDice,
+  readTurn,
+  rollDamage,
+} from "../js/arcane-arena.mjs";
 
 test("dice parser accepts flat and multi-die expressions", () => {
   assert.deepEqual(parseDice("d8 + 2d6 - 1"), [
