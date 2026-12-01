@@ -19,7 +19,6 @@ import {
   readTurn,
   rollDamage,
   shouldFocusTurn,
-  viewportPositionForCenter,
 } from "../js/arcane-arena.mjs";
 
 test("dice parser accepts flat and multi-die expressions", () => {
@@ -199,12 +198,6 @@ test("camera focus triggers only when a new active turn begins", () => {
   assert.equal(shouldFocusTurn({ active: true, currentId: "a" }, { active: true, currentId: "b" }), true);
   assert.equal(shouldFocusTurn({ active: true, currentId: "a" }, { active: true, currentId: "a" }), false);
   assert.equal(shouldFocusTurn({ active: true, currentId: "a" }, { active: false, currentId: null }), false);
-});
-
-test("camera pan preserves the viewport center offset", () => {
-  assert.deepEqual(viewportPositionForCenter(
-    { x: 100, y: 200 }, { x: 600, y: 500 }, { x: 1200, y: 900 },
-  ), { x: 700, y: 600 });
 });
 
 test("turn order wraps rounds in either direction", () => {

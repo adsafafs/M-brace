@@ -478,12 +478,6 @@ export function shouldFocusTurn(previous, next) {
   return Boolean(next?.active && next.currentId
     && (!previous?.active || previous.currentId !== next.currentId));
 }
-export function viewportPositionForCenter(position, currentCenter, targetCenter) {
-  return {
-    x: position.x + targetCenter.x - currentCenter.x,
-    y: position.y + targetCenter.y - currentCenter.y,
-  };
-}
 export function buildOrder(items, role = "GM") {
   return (items || [])
     .filter((i) => isCombatant(i) && (role === "GM" || i.visible !== false))
@@ -978,21 +972,9 @@ function startPanelPage() {
   async function focusTurnToken(tokenId) {
     try {
       const entry = state.order.find((item) => item.id === tokenId);
-      if (!entry || !OBR?.viewport?.animateTo || !OBR?.viewport?.getScale
-        || !OBR?.viewport?.getPosition || !OBR?.viewport?.getWidth || !OBR?.viewport?.getHeight
-        || !OBR?.viewport?.inverseTransformPoint || !OBR?.scene?.items?.getItemBounds) return;
-      // getPosition is the viewport origin, not its center. Shift by the
-      // difference between the target and the current world-space view center.
-      const [bounds, scale, position, width, height] = await Promise.all([
-        OBR.scene.items.getItemBounds([tokenId]),
-        OBR.viewport.getScale(),
-        OBR.viewport.getPosition(),
-        OBR.viewport.getWidth(),
-        OBR.viewport.getHeight(),
-      ]);
-      const currentCenter = await OBR.viewport.inverseTransformPoint({ x: width / 2, y: height / 2 });
-      const targetPosition = viewportPositionForCenter(position, currentCenter, bounds.center);
-      await OBR.viewport.animateTo({ position: targetPosition, scale });
+      if (!entry || !OBR?.viewport?.animateToBounds || !OBR?.scene?.items?.getItemBounds) return;
+      const bounds = await OBR.scene.items.getItemBounds([tokenId]);
+      await OBR.viewport.animateToBounds(bounds);
       // Selecting the active token supplies Owlbear's map highlight locally.
       await OBR.player.select([tokenId], true);
     } catch (err) { warn("Could not focus the active turn", err); }
