@@ -90,10 +90,6 @@ body > main {
 }
 .tab { display: none; flex-direction: column; gap: 10px; }
 .tab.active { display: flex; }
-body.turns-only .tab-button[data-tab="combat"],
-body.turns-only #tab-combat { display: none !important; }
-body.character-popover .tabs,
-body.character-popover #tab-turns { display: none !important; }
 .card {
   min-width: 0;
   padding: 12px;
@@ -102,6 +98,26 @@ body.character-popover #tab-turns { display: none !important; }
   background: var(--surface);
 }
 .empty { color: var(--muted); }
+.roster-card { padding-bottom: 8px; }
+.character-list { display: flex; flex-direction: column; gap: 5px; max-height: 190px; overflow-y: auto; }
+.character-choice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.character-choice:hover { background: var(--surface-2); }
+.character-choice.active { border-color: var(--accent); background: var(--accent-soft); }
+.character-choice-name { min-width: 0; overflow-wrap: anywhere; font-weight: 650; }
+.character-choice-meta { color: var(--muted); font-size: 10px; white-space: nowrap; }
 .card-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
 h1 { margin: 0; font-size: 17px; line-height: 1.25; overflow-wrap: anywhere; }
 h2.section-title {
@@ -212,7 +228,7 @@ input[type="number"] { width: 100%; }
 .button-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
 .turn-table-head, .turn-row {
   display: grid;
-  grid-template-columns: 48px minmax(0, 1fr) 48px 30px 44px auto;
+  grid-template-columns: 48px minmax(0, 1fr) 48px 30px auto;
   align-items: center;
   gap: 6px;
 }
@@ -236,7 +252,6 @@ input[type="number"] { width: 100%; }
 .turn-name { min-width: 0; overflow-wrap: anywhere; font-weight: 650; }
 .turn-hp, .turn-ac { color: var(--muted); font-size: 10px; text-align: center; white-space: nowrap; }
 .turn-current { display: inline-block; margin-left: 5px; color: var(--gold); font-size: 9px; text-transform: uppercase; }
-.turn-sheet-button { padding: 4px 5px; font-size: 9px; }
 .hint { margin: 9px 0 0; font-size: 10px; line-height: 1.45; }
 
 /* Sheet editor */

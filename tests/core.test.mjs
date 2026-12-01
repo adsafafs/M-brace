@@ -8,7 +8,9 @@ import {
   applyDamage,
   applyHealing,
   applySheetOps,
+  buildCharacterList,
   buildOrder,
+  chooseCharacterId,
   formatActionLines,
   normalizeSheet,
   parseActionLines,
@@ -145,6 +147,21 @@ test("max HP can be changed before setting current HP", () => {
 
 test("invalid sheets are rejected", () => {
   assert.throws(() => normalizeSheet(null), /must be an object/);
+});
+
+test("character list sorts tokens and preserves the remembered selection", () => {
+  const items = [
+    { id: "zed", type: "IMAGE", metadata: { [SHEET_KEY]: { name: "Zed" } } },
+    { id: "aster", type: "IMAGE", metadata: { [SHEET_KEY]: { name: "Aster" } } },
+    { id: "hidden", type: "IMAGE", visible: false, metadata: { [SHEET_KEY]: { name: "Hidden" } } },
+    { id: "attached", type: "IMAGE", attachedTo: "zed", metadata: {} },
+  ];
+  assert.deepEqual(buildCharacterList(items, "GM").map(({ id }) => id), ["aster", "hidden", "zed"]);
+  const playerList = buildCharacterList(items, "PLAYER");
+  assert.deepEqual(playerList.map(({ id }) => id), ["aster", "zed"]);
+  assert.equal(chooseCharacterId(playerList, "zed"), "zed");
+  assert.equal(chooseCharacterId(playerList, "removed-token"), "aster");
+  assert.equal(chooseCharacterId([], "removed-token"), null);
 });
 
 test("turn order is sorted by initiative and includes privacy-aware sheet stats", () => {

@@ -11,21 +11,25 @@
     <header class="app-header">
       <div>
         <strong>ARCANE ARENA</strong>
-        <span class="subtitle">Token sheets · attacks · turns</span>
+        <span class="subtitle">Turns · characters · attacks</span>
       </div>
       <span id="connection" class="badge">Connecting…</span>
     </header>
 
     <nav class="tabs" aria-label="Main sections">
-      <button class="tab-button" data-tab="combat">Character</button>
       <button class="tab-button active" data-tab="turns">Turns</button>
+      <button class="tab-button" data-tab="characters">Characters</button>
     </nav>
 
     <main>
-      <section id="tab-combat" class="tab active">
+      <section id="tab-characters" class="tab">
+        <section class="card roster-card">
+          <h2 class="section-title">Characters</h2>
+          <div id="character-list" class="character-list empty">No characters found.</div>
+        </section>
         <section class="card">
           <div id="selection-empty" class="empty">
-            Select one token on the map. Right-click it to add or edit its statblock.
+            Choose a character from the list to see its stats and actions.
           </div>
           <div id="selection-card" class="hidden">
             <div class="card-heading">
@@ -64,7 +68,7 @@
         </section>
       </section>
 
-      <section id="tab-turns" class="tab">
+      <section id="tab-turns" class="tab active">
         <section class="card">
           <div class="turn-status">
             <strong id="turn-round">No combat running</strong>
@@ -82,7 +86,7 @@
           </div>
           <h2 class="section-title">Turn order</h2>
           <div id="turn-table-head" class="turn-table-head hidden" aria-hidden="true">
-            <span>Init</span><span>Combatant</span><span>HP</span><span>AC</span><span>Sheet</span>
+            <span>Init</span><span>Combatant</span><span>HP</span><span>AC</span>
           </div>
           <div id="turn-list" class="turn-list empty">No combatants yet.</div>
           <p class="hint">Initiative is rolled when tokens are added. The GM controls the turn pointer.</p>
