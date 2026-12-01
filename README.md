@@ -54,6 +54,10 @@ sheet format and [`examples/`](examples/) for sample sheets.
 
 ## How it stays small
 
+- **One source file:** all first-party runtime logic is in
+  `js/arcane-arena.mjs`, grouped by topic and page. The HTML files hold the
+  panel/editor markup, `css/panel.css` holds presentation, and
+  `js/vendor/obr-sdk.mjs` is the third-party Owlbear SDK.
 - **One source of truth:** sheet and initiative metadata live on scene tokens;
   the active turn lives in scene metadata.
 - **One write authority:** the GM client applies sheet and initiative changes.
@@ -71,8 +75,8 @@ settings. Those are easy to add later if a table truly needs them.
 
 ## Development
 
-The app is plain ES modules; the Owlbear SDK is vendored in
-`js/vendor/obr-sdk.mjs`.
+The first-party runtime is one ES module, `js/arcane-arena.mjs`; the Owlbear
+SDK is vendored in `js/vendor/obr-sdk.mjs`.
 
 ```sh
 python3 -m http.server 8080
