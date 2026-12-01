@@ -5,10 +5,12 @@
  */
 let OBR = null;
 let isImage = () => false;
+let buildShape = null;
 if (typeof window !== "undefined") {
   const sdk = await import("./vendor/obr-sdk.mjs");
   OBR = sdk.default;
   isImage = sdk.isImage;
+  buildShape = sdk.buildShape;
 }
 
 // ------------------------------- constants & core helpers
@@ -23,6 +25,7 @@ export const STATBLOCK_URL = new URL("../statblock.html", import.meta.url).href;
 
 const APPLIED_KEY = `${ID}/applied`;
 const LEGACY_OPS_KEY = `${SHEET_KEY}/ops`;
+const OVERLAY_KEY = `${ID}/overlay`;
 
 const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
 const int = (v, fallback, min, max) => {
@@ -1029,9 +1032,102 @@ function startEditorPage() {
   });
 }
 
-// ------------------------------- persistent background page
+// ------------------------------- token health bars & persistent background page
+function healthBarSpecs(item, sheet, sceneDpi = 150) {
+  const imgW = item.image?.width || sceneDpi;
+  const imgH = item.image?.height || sceneDpi;
+  const itemDpi = item.grid?.dpi || sceneDpi;
+  const scaleX = Math.abs(item.scale?.x ?? 1);
+  const scaleY = Math.abs(item.scale?.y ?? 1);
+  const offX = item.grid?.offset?.x ?? imgW / 2;
+  const offY = item.grid?.offset?.y ?? imgH / 2;
+
+  const tokenW = (imgW / itemDpi) * sceneDpi * scaleX;
+  const centerX = item.position.x + ((imgW / 2 - offX) / itemDpi) * sceneDpi * (item.scale?.x ?? 1);
+  const bottomY = item.position.y + ((imgH - offY) / itemDpi) * sceneDpi * scaleY;
+
+  const width = clamp(tokenW * 0.8, 36, 240);
+  const height = clamp(sceneDpi * 0.08, 8, 14);
+  const x = centerX - width / 2;
+  const y = bottomY + 4;
+
+  const ratio = clamp(sheet.hp / Math.max(1, sheet.maxHp), 0, 1);
+  const fillW = Math.max(1, Math.round(width * ratio));
+  const fillColor = ratio <= 0.25 ? "#e05252" : ratio <= 0.5 ? "#f28b45" : "#3fa66b";
+  const visible = item.visible !== false;
+
+  return [
+    {
+      id: `${item.id}-hp-bg`,
+      tokenId: item.id,
+      part: "bg",
+      x,
+      y,
+      width,
+      height,
+      fillColor: "#11161d",
+      fillOpacity: 0.78,
+      strokeColor: "#000000",
+      strokeOpacity: 0.9,
+      strokeWidth: 2,
+      zIndex: 1,
+      visible,
+    },
+    {
+      id: `${item.id}-hp-fill`,
+      tokenId: item.id,
+      part: "fill",
+      x,
+      y,
+      width: fillW,
+      height,
+      fillColor,
+      fillOpacity: ratio > 0 ? 0.95 : 0,
+      strokeColor: "#000000",
+      strokeOpacity: 0,
+      strokeWidth: 0,
+      zIndex: 2,
+      visible,
+    },
+  ];
+}
+
+function makeBarShape(spec) {
+  return buildShape()
+    .id(spec.id)
+    .shapeType("RECTANGLE")
+    .position({ x: spec.x, y: spec.y })
+    .width(spec.width)
+    .height(spec.height)
+    .fillColor(spec.fillColor)
+    .fillOpacity(spec.fillOpacity)
+    .strokeColor(spec.strokeColor)
+    .strokeOpacity(spec.strokeOpacity)
+    .strokeWidth(spec.strokeWidth)
+    .layer("ATTACHMENT")
+    .zIndex(spec.zIndex)
+    .attachedTo(spec.tokenId)
+    .disableAttachmentBehavior(["ROTATION", "COPY"])
+    .locked(true)
+    .disableHit(true)
+    .visible(spec.visible)
+    .metadata({ [OVERLAY_KEY]: { tokenId: spec.tokenId, part: spec.part } })
+    .build();
+}
+
+const sameBar = (item, spec) =>
+  Math.abs((item.position?.x ?? 0) - spec.x) < 0.5 &&
+  Math.abs((item.position?.y ?? 0) - spec.y) < 0.5 &&
+  Math.abs((item.width ?? 0) - spec.width) < 0.5 &&
+  Math.abs((item.height ?? 0) - spec.height) < 0.5 &&
+  item.style?.fillColor === spec.fillColor &&
+  item.style?.fillOpacity === spec.fillOpacity &&
+  item.visible === spec.visible;
+
 function startBackgroundPage() {
   let role = "PLAYER";
+  let syncingBars = false;
+  let resyncBars = false;
 
   function showCombatEvent(ev) {
     if (!ev || typeof ev !== "object") return;
@@ -1051,21 +1147,74 @@ function startBackgroundPage() {
     }
   }
 
-  async function removeOldOverlays() {
-    try {
-      const key = `${ID}/overlay`;
-      const items = await OBR.scene.local.getItems((i) => typeof i.metadata?.[key] === "string");
-      if (items.length) await OBR.scene.local.deleteItems(items.map((i) => i.id));
-    } catch {}
+  async function renderHealthBars() {
+    if (!buildShape || !(await OBR.scene.isReady().catch(() => false))) return;
+    const [items, localItems, dpi] = await Promise.all([
+      OBR.scene.items.getItems(() => true),
+      OBR.scene.local.getItems((i) => Boolean(i.metadata?.[OVERLAY_KEY])),
+      OBR.scene.grid.getDpi().catch(() => 150),
+    ]);
+
+    const desired = new Map();
+    for (const item of items) {
+      if (!isImage(item) || item.attachedTo) continue;
+      const sheet = sheetFromItem(item);
+      if (!sheet) continue;
+      if (role !== "GM" && (item.visible === false || sheet.playersSeeStats === false)) continue;
+      for (const spec of healthBarSpecs(item, sheet, dpi)) desired.set(spec.id, spec);
+    }
+
+    const existing = new Map(localItems.map((i) => [i.id, i]));
+    const toDelete = localItems.filter((i) => !desired.has(i.id)).map((i) => i.id);
+    const toAdd = [];
+    const toUpdate = new Map();
+
+    for (const [id, spec] of desired) {
+      const cur = existing.get(id);
+      if (!cur) toAdd.push(makeBarShape(spec));
+      else if (!sameBar(cur, spec)) toUpdate.set(id, spec);
+    }
+
+    if (toDelete.length) await OBR.scene.local.deleteItems(toDelete);
+    if (toAdd.length) await OBR.scene.local.addItems(toAdd);
+    if (toUpdate.size) {
+      await OBR.scene.local.updateItems([...toUpdate.keys()], (drafts) => {
+        for (const d of drafts) {
+          const s = toUpdate.get(d.id);
+          if (!s) continue;
+          d.position = { x: s.x, y: s.y };
+          d.width = s.width;
+          d.height = s.height;
+          d.style.fillColor = s.fillColor;
+          d.style.fillOpacity = s.fillOpacity;
+          d.visible = s.visible;
+        }
+      });
+    }
   }
 
-  const syncGmTurn = () => {
+  async function syncHealthBars() {
+    if (syncingBars) {
+      resyncBars = true;
+      return;
+    }
+    syncingBars = true;
+    try {
+      do {
+        resyncBars = false;
+        await renderHealthBars();
+      } while (resyncBars);
+    } catch {}
+    syncingBars = false;
+  }
+
+  const syncScene = () => {
+    syncHealthBars();
     if (role === "GM") OBR.scene.items.getItems(() => true).then(repairTurn).catch(() => {});
   };
 
   OBR.onReady(async () => {
     role = await getRole();
-    await removeOldOverlays();
     await registerContextMenus().catch(() => {});
 
     OBR.broadcast.onMessage(CHANNEL, ({ data }) => {
@@ -1077,17 +1226,16 @@ function startBackgroundPage() {
 
     OBR.player.onChange((p) => {
       role = p.role || "PLAYER";
-      syncGmTurn();
+      syncScene();
     });
     OBR.scene.items.onChange((items) => {
+      syncHealthBars();
       if (role === "GM") repairTurn(items).catch(() => {});
     });
     OBR.scene.onReadyChange((ready) => {
-      if (!ready) return;
-      removeOldOverlays();
-      syncGmTurn();
+      if (ready) syncScene();
     });
-    if (role === "GM" && (await OBR.scene.isReady().catch(() => false))) syncGmTurn();
+    if (await OBR.scene.isReady().catch(() => false)) syncScene();
   });
 }
 
