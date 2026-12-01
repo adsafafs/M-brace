@@ -27,15 +27,15 @@
       </div>
       <label class="editor-check"><input id="sheet-public" type="checkbox" /> Players can see HP, AC, and attacks</label>
 
-      <label for="sheet-attacks">Attacks and actions</label>
-      <textarea id="sheet-attacks" rows="10" spellcheck="false"></textarea>
-      <p class="hint">
-        One per line: <code>Name | attack | +5 | 1d8+3</code>,
-        <code>Name | heal | | 1d4+3</code>, or
-        <code>Name | manual | | 8d6 | note</code>.
-        Dice can include multiple terms, such as <code>2d6+1d4+3</code>.
-      </p>
-      <p class="hint">Legacy saving-throw actions are kept as manual actions. Resolve those at the table.</p>
+      <section class="actions-editor" aria-labelledby="actions-heading">
+        <div class="actions-editor-heading">
+          <h2 id="actions-heading" class="section-title">Attacks and actions</h2>
+          <button id="add-action" class="button small" type="button">+ Add action</button>
+        </div>
+        <div id="sheet-attacks" class="action-editor-list"></div>
+        <p class="hint">Build each action with fields. Add damage dice or a flat bonus as separate parts—no action-line syntax needed.</p>
+        <p class="hint">Saving throws and other special actions can use the “Other / manual” type and notes.</p>
+      </section>
       <div id="editor-status" class="status" role="status"></div>
       <div class="button-row editor-actions">
         <button id="save-sheet" class="button primary">Save</button>

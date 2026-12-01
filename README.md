@@ -32,18 +32,15 @@ extension loaded.
 ## At the table
 
 1. Right-click a token → **Add Statblock**. Fill in HP, AC and initiative bonus, choose whether players can see its numbers, then save.
-2. Add actions in the editor, one per line. For example:
-
-   ```text
-   Longsword | attack | +5 | 1d8+3
-   Healing Word | heal | | 1d4+3
-   Fireball | manual | | 8d6 | DEX save DC 15; half on success
-   ```
-
+2. In the character editor, click **Add action**. Choose Attack, Healing, or
+   Other / manual; enter a name, attack bonus if relevant, and build damage from
+   dice and flat-bonus parts. Add special details in Notes—no action-line syntax
+   is needed.
 3. Select tokens, choose **Add selected** in the Turns tab (or right-click →
    **Add to Initiative**), then the GM presses **Start**.
-4. Select an attacker, click an attack, then click its target. If the target has
-   no sheet, enter its AC; its HP must be tracked manually.
+4. In the Characters tab, choose an attacker and click an action, then click its
+   target on the map. If the target has no sheet, enter its AC; its HP must be
+   tracked manually.
 
 A natural 20 is a critical hit and doubles damage dice, not flat bonuses. A
 natural 1 misses. Damage reduces temporary HP first and cannot take HP below
