@@ -90,6 +90,10 @@ body > main {
 }
 .tab { display: none; flex-direction: column; gap: 10px; }
 .tab.active { display: flex; }
+body.turns-only .tab-button[data-tab="combat"],
+body.turns-only #tab-combat { display: none !important; }
+body.character-popover .tabs,
+body.character-popover #tab-turns { display: none !important; }
 .card {
   min-width: 0;
   padding: 12px;

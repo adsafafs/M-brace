@@ -611,6 +611,21 @@ export async function openStatblock(tokenId, anchorElementId = null) {
   }
   await OBR.popover.open(popover);
 }
+export async function openCharacter(tokenId, anchorElementId = null) {
+  const popover = {
+    id: `${ID}/character/${encodeURIComponent(tokenId)}`,
+    url: `${new URL("../index.html", import.meta.url).href}?character=${encodeURIComponent(tokenId)}`,
+    width: 380, height: 640,
+  };
+  if (anchorElementId) {
+    Object.assign(popover, {
+      anchorElementId, anchorReference: "ELEMENT",
+      anchorOrigin: { horizontal: "RIGHT", vertical: "TOP" },
+      transformOrigin: { horizontal: "LEFT", vertical: "TOP" },
+    });
+  }
+  await OBR.popover.open(popover);
+}
 const tokenFilter = [
   { key: "layer", value: "CHARACTER", coordinator: "||" },
   { key: "layer", value: "MOUNT" },
@@ -629,6 +644,18 @@ export async function registerContextMenus() {
     onClick: (ctx, elementId) => {
       const token = ctx.items?.[0];
       if (token) openStatblock(token.id, elementId).catch(() => notify("Could not open the statblock.", "ERROR"));
+    },
+  });
+  await OBR.contextMenu.create({
+    id: `${ID}/menu/character`,
+    shortcut: "C",
+    icons: [{
+      icon: asset("../icons/statblock.svg"), label: "Open Character",
+      filter: { max: 1, every: tokenFilter },
+    }],
+    onClick: (ctx, elementId) => {
+      const token = ctx.items?.[0];
+      if (token) openCharacter(token.id, elementId).catch(() => notify("Could not open the character panel.", "ERROR"));
     },
   });
   await OBR.contextMenu.create({
@@ -661,6 +688,12 @@ export async function registerContextMenus() {
 }
 // ------------------------------- combat panel page
 function startPanelPage() {
+  const characterTokenId = new URLSearchParams(location.search).get("character");
+  const viewTab = characterTokenId ? "combat" : "turns";
+  document.body.classList.toggle("character-popover", Boolean(characterTokenId));
+  document.body.classList.toggle("turns-only", !characterTokenId);
+  document.querySelectorAll(".tab-button").forEach((button) => button.classList.toggle("active", button.dataset.tab === viewTab));
+  document.querySelectorAll(".tab").forEach((tab) => tab.classList.toggle("active", tab.id === `tab-${viewTab}`));
   injectStyles("aa-panel-extra-styles", `
     .aa-init-input { width: 48px; text-align: center; font: inherit; font-weight: 700; color: var(--accent,inherit);
       background: rgba(127,127,127,0.14); border: 1px solid rgba(127,127,127,0.3); border-radius: 6px;
@@ -794,6 +827,7 @@ function startPanelPage() {
     return input;
   }
   function renderTurns() {
+    if (!ui.turnList) return;
     const gm = state.role === "GM";
     const current = state.order.find((e) => e.id === state.turn.currentId);
     if (ui.turnRound) ui.turnRound.textContent = state.turn.active ? `Round ${state.turn.round}` : "No combat running";
@@ -934,8 +968,12 @@ function startPanelPage() {
       ]);
       state.order = buildOrder(items, state.role);
       const selected = items.filter((i) => selection.includes(i.id) && isImage(i) && !i.attachedTo);
-      const picked = selected.length === 1 ? selected[0] : null;
-      if (state.pendingAttack && picked && picked.id !== state.pendingAttack.attackerId) {
+      const targetPick = state.pendingAttack
+        ? selected.find((i) => i.id !== state.pendingAttack.attackerId)
+        : null;
+      const pinned = characterTokenId ? items.find((i) => i.id === characterTokenId && isImage(i) && !i.attachedTo) : null;
+      const picked = targetPick || pinned || (selected.length === 1 ? selected[0] : null);
+      if (state.pendingAttack && targetPick) {
         const atk = state.pendingAttack;
         state.pendingAttack = null;
         ui.targeting?.classList.add("hidden");
