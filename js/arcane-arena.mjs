@@ -651,7 +651,13 @@ export async function registerContextMenus() {
     }],
     onClick: (ctx) => {
       const token = ctx.items?.[0];
-      if (token) openCharacter(token.id).catch(() => notify("Could not open the character panel.", "ERROR"));
+      if (!token) return;
+      // OBR dismisses popovers created during the context-menu click lifecycle
+      // when it tears down the menu. Wait until that teardown has completed.
+      const tokenId = token.id;
+      setTimeout(() => {
+        openCharacter(tokenId).catch(() => notify("Could not open the character panel.", "ERROR"));
+      }, 200);
     },
   });
   await OBR.contextMenu.create({
