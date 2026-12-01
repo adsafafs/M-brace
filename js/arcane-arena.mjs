@@ -966,11 +966,11 @@ function startPanelPage() {
   async function focusTurnToken(tokenId) {
     try {
       const entry = state.order.find((item) => item.id === tokenId);
-      if (!entry) return;
-      const token = await getItem(tokenId);
-      if (!token?.position || !OBR?.viewport?.animateTo) return;
-      const scale = await OBR.viewport.getScale();
-      await OBR.viewport.animateTo({ position: token.position, scale });
+      if (!entry || !OBR?.viewport?.animateToBounds || !OBR?.scene?.items?.getItemBounds) return;
+      // Use Owlbear's actual world-space bounds instead of treating item.position
+      // as a viewport transform position; the two coordinate spaces differ.
+      const bounds = await OBR.scene.items.getItemBounds([tokenId]);
+      await OBR.viewport.animateToBounds(bounds);
       // Selecting the active token supplies Owlbear's map highlight locally.
       await OBR.player.select([tokenId], true);
     } catch (err) { warn("Could not focus the active turn", err); }
