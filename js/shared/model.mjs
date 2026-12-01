@@ -344,3 +344,99 @@ export function sheetSummary(sheet) {
   if (!sheet) return "";
   return `AC ${sheet.ac} · HP ${sheet.hp}/${sheet.maxHp}${sheet.tempHp ? ` (+${sheet.tempHp} temp)` : ""}`;
 }
+
+/* ------------------------------------------------------------------ ops */
+/**
+ * Sheet OPS — the only way a sheet changes.
+ *
+ * Small, serializable, order-independent-enough mutations applied to the
+ * LIVE sheet inside a read-modify-write (`store.mutateSheet`). No UI ever
+ * writes a whole sheet it read earlier; it describes the change and the
+ * change is applied to whatever the sheet is *now*. The same op list can be
+ * forwarded to the GM when a player lacks permission.
+ *
+ *   { op:"set", path:"hp"|"abilities.str"|"saves.dex"|…, value }
+ *   { op:"damage", n }  { op:"heal", n }  { op:"temp", n }
+ *   { op:"condition", name, on:true|false }   (omit `on` to toggle)
+ *   { op:"attack-add", attack }  { op:"attack-del", id }
+ *   { op:"attack-set", id, field, value }     field: name|kind|toHit|range|notes|dice|bonus|type|save.ability|save.dc|save.halfOnSuccess
+ *   { op:"replace", sheet }
+ *
+ * Returns { sheet, downed }. `sheet` is re-normalized (clamps, defaults).
+ */
+export function applySheetOps(sheet, ops) {
+  let s = sheet;
+  let downed = false;
+  for (const op of ops || []) {
+    if (!op || typeof op !== "object") continue;
+    switch (op.op) {
+      case "set": {
+        const parts = String(op.path || "").split(".");
+        if (!parts[0]) break;
+        let target = s;
+        for (let i = 0; i < parts.length - 1; i++) {
+          if (!target[parts[i]] || typeof target[parts[i]] !== "object") target[parts[i]] = {};
+          target = target[parts[i]];
+        }
+        target[parts[parts.length - 1]] = op.value;
+        break;
+      }
+      case "damage":
+        downed = applyDamage(s, op.n).downed || downed;
+        break;
+      case "heal":
+        applyHealing(s, op.n);
+        break;
+      case "temp":
+        applyTempHp(s, op.n);
+        break;
+      case "condition": {
+        const list = Array.isArray(s.conditions) ? s.conditions : [];
+        const has = list.includes(op.name);
+        const want = op.on === undefined ? !has : Boolean(op.on);
+        s.conditions = want ? (has ? list : [...list, op.name]) : list.filter((c) => c !== op.name);
+        break;
+      }
+      case "attack-add": {
+        const list = Array.isArray(s.attacks) ? s.attacks : [];
+        const attack = normalizeAttack(op.attack || { name: "New attack" }, list.length);
+        if (attack) s.attacks = [...list, attack];
+        break;
+      }
+      case "attack-del":
+        s.attacks = (s.attacks || []).filter((a) => a.id !== op.id);
+        break;
+      case "attack-set": {
+        const a = (s.attacks || []).find((x) => x.id === op.id);
+        if (!a) break;
+        const f = op.field;
+        if (f === "dice" || f === "bonus" || f === "type") {
+          const d = { dice: "", bonus: 0, type: "slashing", ...(a.damage?.[0] || {}) };
+          d[f] = op.value;
+          a.damage = [d, ...(a.damage || []).slice(1)];
+        } else if (f === "save.ability" || f === "save.dc" || f === "save.halfOnSuccess") {
+          a.save = { ability: "dex", dc: 13, halfOnSuccess: true, ...(a.save || {}) };
+          a.save[f.slice(5)] = op.value;
+        } else if (f === "kind") {
+          a.kind = op.value;
+          if (op.value === "save" && !a.save) a.save = { ability: "dex", dc: 13, halfOnSuccess: true };
+          if (op.value === "attack" && (a.toHit === null || a.toHit === undefined)) a.toHit = 0;
+        } else if (f === "toHit") {
+          a.toHit = op.value; // null = auto-hit
+        } else if (f === "name" || f === "range" || f === "notes") {
+          a[f] = op.value;
+        }
+        break;
+      }
+      case "replace":
+        if (op.sheet && typeof op.sheet === "object") s = normalizeSheet(op.sheet);
+        break;
+      default:
+        break;
+    }
+  }
+  const out = normalizeSheet(s);
+  // normalizeSheet derives playersSeeHpBar defaults from sheetType; keep an explicit choice
+  if (typeof s.playersSeeHpBar === "boolean") out.playersSeeHpBar = s.playersSeeHpBar;
+  return { sheet: out, downed };
+}

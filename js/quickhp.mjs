@@ -4,8 +4,8 @@
  * selected tokens at once.
  */
 import OBR from "./vendor/obr-sdk.mjs";
-import { applyDamage, applyHealing, sheetFromItem } from "./shared/model.mjs";
-import { writeSheet } from "./store.mjs";
+import { sheetFromItem } from "./shared/model.mjs";
+import { mutateSheet } from "./store.mjs";
 import { openStatblock } from "./menus.mjs";
 
 const $ = (id) => document.getElementById(id);
@@ -48,15 +48,9 @@ async function refresh() {
 async function delta(kind) {
   const n = Math.max(0, parseInt($("qh-amount").value, 10) || 0);
   if (!n) return;
-  for (const t of targets) {
-    if (!t.sheet) continue;
-    const sheet = { ...t.sheet };
-    if (kind === "damage") applyDamage(sheet, n);
-    else applyHealing(sheet, n);
-    t.sheet = sheet;
-    await writeSheet(t.item.id, sheet);
-  }
-  render();
+  // One op per token, applied to the live sheet; the loop below shows the result.
+  await Promise.all(targets.filter((t) => t.sheet).map((t) => mutateSheet(t.item.id, [{ op: kind, n }])));
+  await refresh();
 }
 
 OBR.onReady(async () => {
