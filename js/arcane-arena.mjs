@@ -988,7 +988,7 @@ function startPanelPage() {
       const entry = state.order.find((item) => item.id === tokenId);
       if (!entry || !OBR?.viewport?.animateToBounds || !OBR?.scene?.items?.getItemBounds) return;
       const bounds = await OBR.scene.items.getItemBounds([tokenId]);
-      await OBR.viewport.animateToBounds(expandBounds(bounds, 1.25));
+      await OBR.viewport.animateToBounds(expandBounds(bounds, 5));
       // Selecting the active token supplies Owlbear's map highlight locally.
       await OBR.player.select([tokenId], true);
     } catch (err) { warn("Could not focus the active turn", err); }
