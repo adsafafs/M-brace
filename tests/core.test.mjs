@@ -12,6 +12,7 @@ import {
   buildOrder,
   chooseCharacterId,
   formatActionLines,
+  formatDamageParts,
   normalizeSheet,
   parseActionLines,
   parseDice,
@@ -110,6 +111,20 @@ test("action lines round-trip attack, heal, and manual actions", () => {
     ["manual", null, "8d6"],
   ]);
   assert.deepEqual(parseActionLines(formatActionLines(actions)), actions);
+});
+
+test("damage builder formats dice and bonuses without pipe syntax", () => {
+  const damage = formatDamageParts([
+    { sign: 1, expression: "2d6" },
+    { sign: 1, expression: "1d4" },
+    { sign: -1, expression: "3" },
+  ]);
+  assert.equal(damage, "2d6+1d4-3");
+  assert.deepEqual(parseDice(damage), [
+    { sign: 1, count: 2, sides: 6 },
+    { sign: 1, count: 1, sides: 4 },
+    { sign: -1, value: 3 },
+  ]);
 });
 
 test("action lines report useful validation errors", () => {

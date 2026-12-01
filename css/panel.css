@@ -268,7 +268,38 @@ input[type="number"] { width: 100%; }
 .editor-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .editor-grid label:last-child { grid-column: 1 / -1; }
 .editor-main textarea { width: 100%; resize: vertical; line-height: 1.5; }
+.editor-main select {
+  min-width: 0;
+  padding: 7px 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--text);
+}
 .editor-main code { color: var(--text); font-size: 10px; }
+.actions-editor { display: flex; flex-direction: column; gap: 7px; }
+.actions-editor-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.actions-editor-heading .section-title { margin: 0; }
+.action-editor-list { display: flex; flex-direction: column; gap: 8px; }
+.action-editor-card { padding: 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-2); }
+.action-editor-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 7px; }
+.action-editor-title strong { font-size: 11px; }
+.action-editor-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+.action-editor-fields .full { grid-column: 1 / -1; }
+.editor-main label.action-field { min-width: 0; color: var(--muted); font-size: 10px; }
+.action-field input, .action-field select, .action-field textarea { width: 100%; }
+.attack-bonus-field.hidden { display: none; }
+.damage-builder { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 5px; }
+.damage-builder-heading { display: flex; justify-content: space-between; align-items: center; gap: 8px; color: var(--muted); font-size: 10px; font-weight: 700; }
+.damage-parts { display: flex; flex-direction: column; gap: 5px; }
+.damage-part { display: grid; grid-template-columns: 45px 76px minmax(0,1fr) minmax(0,1fr) 28px; align-items: center; gap: 5px; }
+.damage-part select, .damage-part input { width: 100%; min-width: 0; padding: 5px 4px; font-size: 10px; }
+.damage-part .dice-inputs { display: grid; grid-column: 3 / 5; grid-template-columns: 1fr 1fr; gap: 5px; }
+.damage-part .flat-input { display: none; grid-column: 3 / 5; }
+.damage-part.flat .dice-inputs { display: none; }
+.damage-part.flat .flat-input { display: block; }
+.damage-remove { padding: 3px 5px; color: var(--muted); }
+.action-notes { min-height: 48px; resize: vertical; }
 .status { min-height: 16px; color: var(--muted); font-size: 10px; }
 .status.ok { color: var(--green); }
 .status.warn { color: var(--gold); }

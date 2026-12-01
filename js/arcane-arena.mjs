@@ -369,6 +369,12 @@ export function formatActionLines(attacks) {
     return `${name} | ${a.kind} | ${mod} | ${a.damage} | ${extra}`;
   }).join("\n");
 }
+export function formatDamageParts(parts) {
+  return (parts || []).map((part, index) => {
+    const sign = Number(part.sign) < 0 ? "-" : index === 0 ? "" : "+";
+    return `${sign}${part.expression}`;
+  }).join("");
+}
 // ------------------------------- pure turn-order model
 export function readTurn(metadata) {
   const t = metadata?.[TURN_KEY];
@@ -1114,16 +1120,17 @@ function startEditorPage() {
   const ui = {
     name: $("sheet-name"), hp: $("sheet-hp"), maxHp: $("sheet-max-hp"), tempHp: $("sheet-temp-hp"),
     ac: $("sheet-ac"), initiative: $("sheet-initiative"), public: $("sheet-public"),
-    attacks: $("sheet-attacks"), save: $("save-sheet"), remove: $("remove-sheet"),
+    attacks: $("sheet-attacks"), addAttack: $("add-action"), save: $("save-sheet"), remove: $("remove-sheet"),
     close: $("close-editor"), status: $("editor-status"),
   };
-  const controlEls = [ui.name, ui.hp, ui.maxHp, ui.tempHp, ui.ac, ui.initiative, ui.public, ui.attacks, ui.save, ui.remove].filter(Boolean);
-  const state = { originalSheet: null, hadSheet: false, toolsDisabled: false, saving: false };
+  const controlEls = [ui.name, ui.hp, ui.maxHp, ui.tempHp, ui.ac, ui.initiative, ui.public, ui.attacks, ui.addAttack, ui.save, ui.remove].filter(Boolean);
+  const state = { originalSheet: null, hadSheet: false, toolsDisabled: false, saving: false, nextActionId: 1 };
   let jsonTools = null, jsonMounted = false;
   const setStatus = (msg, type = "") => { if (!ui.status) return; ui.status.textContent = msg; ui.status.className = `status ${type}`; };
   const disableEditor = () => {
     state.toolsDisabled = true;
     controlEls.forEach((n) => { n.disabled = true; });
+    ui.attacks?.querySelectorAll("input, select, textarea, button").forEach((n) => { n.disabled = true; });
     if (jsonTools) { jsonTools.loadBtn.disabled = true; jsonTools.importBtn.disabled = true; }
   };
   const close = () => { try { const p = OBR?.popover?.close?.(STATBLOCK_POPOVER_ID); p?.catch?.(() => {}); } catch {} };
@@ -1132,6 +1139,148 @@ function startEditorPage() {
     if (!raw) return fallback;
     if (!/^-?\d+$/.test(raw)) throw new Error(`${label} must be a whole number.`);
     return clamp(Number.parseInt(raw, 10), min, max);
+  }
+  function makeActionSelect(options, value, className = "") {
+    const select = el("select", className);
+    for (const [optionValue, label] of options) {
+      const option = el("option", "", label);
+      option.value = optionValue;
+      select.append(option);
+    }
+    select.value = value;
+    return select;
+  }
+  function numberInput(value, min, max, placeholder = "") {
+    const input = el("input");
+    input.type = "number"; input.min = String(min); input.max = String(max); input.step = "1";
+    input.value = value === null || value === undefined ? "" : String(value);
+    input.placeholder = placeholder;
+    return input;
+  }
+  function addDamagePart(container, term = { sign: 1, count: 1, sides: 6 }) {
+    const isDice = term.sides !== undefined;
+    const row = el("div", `damage-part ${isDice ? "dice" : "flat"}`);
+    const sign = makeActionSelect([["1", "+"], ["-1", "−"]], String(term.sign ?? 1));
+    sign.setAttribute("aria-label", "Sign");
+    const kind = makeActionSelect([["dice", "Dice"], ["flat", "Bonus"]], isDice ? "dice" : "flat");
+    kind.setAttribute("aria-label", "Damage part type");
+    const diceInputs = el("span", "dice-inputs");
+    const count = numberInput(term.count ?? 1, 1, 100);
+    count.title = "Number of dice"; count.setAttribute("aria-label", "Number of dice");
+    const sides = numberInput(term.sides ?? 6, 2, 1000);
+    sides.title = "Sides per die"; sides.setAttribute("aria-label", "Die sides");
+    diceInputs.append(count, sides);
+    const flat = numberInput(term.value ?? 3, 0, 999999, "Bonus");
+    flat.className = "flat-input"; flat.setAttribute("aria-label", "Flat damage bonus");
+    const remove = el("button", "button small damage-remove", "×");
+    remove.type = "button"; remove.title = "Remove damage part";
+    remove.setAttribute("aria-label", "Remove damage part");
+    kind.addEventListener("change", () => { row.classList.toggle("dice", kind.value === "dice"); row.classList.toggle("flat", kind.value === "flat"); });
+    remove.addEventListener("click", () => row.remove());
+    row.append(sign, kind, diceInputs, flat, remove);
+    container.append(row);
+    return row;
+  }
+  function makeActionCard(attack, index) {
+    const card = el("article", "action-editor-card");
+    card.dataset.attackId = attack.id || `attack-${index + 1}`;
+    const heading = el("div", "action-editor-title");
+    const title = el("strong", "", `Action ${index + 1}`);
+    const remove = el("button", "button small quiet", "Remove");
+    remove.type = "button";
+    remove.addEventListener("click", () => {
+      card.remove(); refreshActionTitles();
+      if (!ui.attacks.querySelector(".action-editor-card")) ui.attacks.append(el("div", "empty", "No actions yet. Add an action to get started."));
+    });
+    heading.append(title, remove);
+
+    const fields = el("div", "action-editor-fields");
+    const name = el("input"); name.type = "text"; name.maxLength = 40; name.value = attack.name || ""; name.placeholder = "e.g. Longsword";
+    name.addEventListener("input", () => { title.textContent = name.value.trim() || `Action ${index + 1}`; });
+    fields.append(makeActionField("Name", name));
+    const kind = makeActionSelect([["attack", "Attack"], ["heal", "Healing"], ["manual", "Other / manual"]], attack.kind || "attack");
+    fields.append(makeActionField("Action type", kind));
+    const toHit = numberInput(attack.toHit, -20, 40, "Auto-hit");
+    const bonusField = makeActionField("Attack bonus (blank = auto-hit)", toHit, "attack-bonus-field full");
+    bonusField.classList.toggle("hidden", kind.value !== "attack");
+    kind.addEventListener("change", () => bonusField.classList.toggle("hidden", kind.value !== "attack"));
+    fields.append(bonusField);
+
+    const damageBuilder = el("div", "damage-builder");
+    const damageHeading = el("div", "damage-builder-heading");
+    const damageLabel = el("span", "", attack.kind === "heal" ? "Healing" : "Damage");
+    const addPart = el("button", "button small quiet", "+ Add part");
+    addPart.type = "button";
+    const parts = el("div", "damage-parts");
+    const terms = parseDice(attack.damage || "1d8") || [{ sign: 1, count: 1, sides: 8 }];
+    terms.forEach((term) => addDamagePart(parts, term));
+    addPart.addEventListener("click", () => addDamagePart(parts));
+    damageHeading.append(damageLabel, addPart);
+    damageBuilder.append(damageHeading, parts);
+    fields.append(damageBuilder);
+    kind.addEventListener("change", () => { damageLabel.textContent = kind.value === "heal" ? "Healing" : "Damage"; });
+
+    const notes = el("textarea", "action-notes");
+    notes.rows = 2; notes.maxLength = 160; notes.value = attack.notes || ""; notes.placeholder = "Special details, range, save DC, conditions…";
+    fields.append(makeActionField("Notes (optional)", notes, "full"));
+    card.append(heading, fields);
+    return card;
+  }
+  function makeActionField(labelText, control, className = "") {
+    const label = el("label", `action-field ${className}`, labelText);
+    label.append(control);
+    return label;
+  }
+  function refreshActionTitles() {
+    [...ui.attacks.querySelectorAll(".action-editor-card")].forEach((card, index) => {
+      const title = card.querySelector(".action-editor-title strong");
+      const name = card.querySelector(".action-editor-fields input[type=text]");
+      if (title && name) title.textContent = name.value.trim() || `Action ${index + 1}`;
+    });
+    if (ui.addAttack) ui.addAttack.disabled = state.toolsDisabled || ui.attacks.querySelectorAll(".action-editor-card").length >= 32;
+  }
+  function renderActionEditor(attacks) {
+    ui.attacks.replaceChildren(...attacks.map((attack, index) => makeActionCard(attack, index)));
+    if (!attacks.length) ui.attacks.append(el("div", "empty", "No actions yet. Add an action to get started."));
+    refreshActionTitles();
+    ui.attacks.querySelectorAll("input, select, textarea, button").forEach((node) => { node.disabled = state.toolsDisabled; });
+  }
+  function readDamageParts(card, actionName) {
+    const rows = [...card.querySelectorAll(".damage-part")];
+    if (!rows.length) throw new Error(`${actionName}: add at least one damage or healing part.`);
+    const terms = rows.map((row) => {
+      const sign = Number(row.querySelector("select[aria-label='Sign']")?.value || 1);
+      const kind = row.querySelector("select[aria-label='Damage part type']")?.value;
+      let term;
+      if (kind === "dice") {
+        const count = readNum(row.querySelector(".dice-inputs input:first-child"), `${actionName} dice count`, 1, 1, 100);
+        const sides = readNum(row.querySelector(".dice-inputs input:last-child"), `${actionName} die sides`, 6, 2, 1000);
+        term = `${count}d${sides}`;
+      } else {
+        term = String(readNum(row.querySelector(".flat-input"), `${actionName} bonus`, 0, 0, 999999));
+      }
+      return { sign, term };
+    });
+    return formatDamageParts(terms.map(({ sign, term }) => ({ sign, expression: term })));
+  }
+  function readActionEditor() {
+    const cards = [...ui.attacks.querySelectorAll(".action-editor-card")];
+    if (cards.length > 32) throw new Error("A sheet can have at most 32 actions.");
+    return cards.map((card, index) => {
+      const name = card.querySelector(".action-editor-fields input[type=text]")?.value.trim();
+      if (!name) throw new Error(`Action ${index + 1}: enter a name.`);
+      const kind = card.querySelector(".action-editor-fields select")?.value || "attack";
+      const rawHit = card.querySelector(".attack-bonus-field input")?.value.trim() ?? "";
+      let toHit = null;
+      if (kind === "attack" && rawHit) {
+        if (!/^-?\d+$/.test(rawHit)) throw new Error(`${name}: attack bonus must be a whole number or left blank for auto-hit.`);
+        toHit = clamp(Number.parseInt(rawHit, 10), -20, 40);
+      }
+      const damage = readDamageParts(card, name);
+      if (!parseDice(damage)) throw new Error(`${name}: check the damage/healing parts.`);
+      const notes = card.querySelector(".action-notes")?.value.trim() || "";
+      return { id: card.dataset.attackId || `attack-${index + 1}`, name, kind, toHit: kind === "attack" ? toHit : null, damage, notes };
+    });
   }
   function readFormSheet(allowEmptyName = false) {
     const rawName = ui.name.value.trim();
@@ -1145,7 +1294,7 @@ function startEditorPage() {
       ac: readNum(ui.ac, "AC", 10, 0, 60),
       initiativeBonus: readNum(ui.initiative, "Initiative bonus", 0, -20, 20),
       playersSeeStats: pub, playersSeeHpBar: pub,
-      attacks: parseActionLines(ui.attacks.value),
+      attacks: readActionEditor(),
     });
   }
   function populateForm(sheet) {
@@ -1153,7 +1302,7 @@ function startEditorPage() {
     ui.tempHp.value = String(sheet.tempHp); ui.ac.value = String(sheet.ac);
     ui.initiative.value = String(sheet.initiativeBonus);
     ui.public.checked = sheet.playersSeeStats !== false;
-    ui.attacks.value = formatActionLines(sheet.attacks);
+    renderActionEditor(sheet.attacks);
     document.title = `${sheet.name} — Statblock`;
   }
   function showSheet(sheet, exists) { state.originalSheet = sheet; state.hadSheet = exists; populateForm(sheet); }
@@ -1265,6 +1414,18 @@ function startEditorPage() {
   let domWired = false;
   if (!domWired) {
     domWired = true;
+    ui.addAttack?.addEventListener("click", () => {
+      if (state.toolsDisabled) return;
+      const count = ui.attacks.querySelectorAll(".action-editor-card").length;
+      if (count >= 32) return setStatus("A sheet can have at most 32 actions.", "warn");
+      ui.attacks.querySelector(".empty")?.remove();
+      const card = makeActionCard({
+        id: `new-action-${state.nextActionId++}`, name: "New action", kind: "attack", toHit: 0, damage: "1d8", notes: "",
+      }, count);
+      ui.attacks.append(card);
+      refreshActionTitles();
+      card.querySelector("input[type=text]")?.focus();
+    });
     ui.save?.addEventListener("click", save);
     ui.remove?.addEventListener("click", () => remove().catch(() => setStatus("Could not remove this statblock.", "error")));
     ui.close?.addEventListener("click", close);
