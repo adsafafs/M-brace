@@ -6,11 +6,13 @@
 let OBR = null;
 let isImage = () => false;
 let buildShape = null;
+let buildText = null;
 if (typeof window !== "undefined") {
   const sdk = await import("./vendor/obr-sdk.mjs");
   OBR = sdk.default;
   isImage = sdk.isImage;
   buildShape = sdk.buildShape;
+  buildText = sdk.buildText;
 }
 
 // ------------------------------- constants & core helpers
@@ -1482,9 +1484,17 @@ function healthBarSpecs(item, sheet, sceneDpi = 150) {
   const fillColor = ratio <= 0.25 ? "#e05252" : ratio <= 0.5 ? "#f28b45" : "#3fa66b";
   const visible = item.visible !== false;
 
-  return [
+  // AC badge: sits to the left of the bar, vertically centered on it
+  const fontSize = clamp(Math.round(sceneDpi * 0.1), 11, 16);
+  const acH = Math.round(fontSize * 1.5);
+  const acW = Math.round(fontSize * 3.2);
+  const acX = x - acW - 4;
+  const acY = y + height / 2 - acH / 2;
+
+  const specs = [
     {
       id: `${item.id}-hp-bg`,
+      kind: "shape",
       tokenId: item.id,
       part: "bg",
       x,
@@ -1501,6 +1511,7 @@ function healthBarSpecs(item, sheet, sceneDpi = 150) {
     },
     {
       id: `${item.id}-hp-fill`,
+      kind: "shape",
       tokenId: item.id,
       part: "fill",
       x,
@@ -1516,9 +1527,60 @@ function healthBarSpecs(item, sheet, sceneDpi = 150) {
       visible,
     },
   ];
+
+  if (buildText) {
+    specs.push({
+      id: `${item.id}-hp-ac`,
+      kind: "text",
+      tokenId: item.id,
+      part: "ac",
+      x: acX,
+      y: acY,
+      width: acW,
+      height: acH,
+      fontSize,
+      text: `AC ${sheet.ac}`,
+      zIndex: 3,
+      visible,
+    });
+  }
+  return specs;
 }
 
 function makeBarShape(spec) {
+  if (spec.kind === "text") {
+    const node = buildText()
+      .id(spec.id)
+      .textType("PLAIN")
+      .plainText(spec.text)
+      .position({ x: spec.x, y: spec.y })
+      .layer("ATTACHMENT")
+      .zIndex(spec.zIndex)
+      .attachedTo(spec.tokenId)
+      .disableAttachmentBehavior(["ROTATION", "COPY"])
+      .locked(true)
+      .disableHit(true)
+      .visible(spec.visible)
+      .metadata({ [OVERLAY_KEY]: { tokenId: spec.tokenId, part: spec.part } })
+      .build();
+    node.text.width = spec.width;
+    node.text.height = spec.height;
+    Object.assign(node.text.style, {
+      fontSize: spec.fontSize,
+      fontWeight: 700,
+      textAlign: "CENTER",
+      textAlignVertical: "MIDDLE",
+      fillColor: "#ffffff",
+      fillOpacity: 1,
+      strokeColor: "#000000",
+      strokeOpacity: 1,
+      strokeWidth: 0,
+      backgroundColor: "#11161d",
+      backgroundOpacity: 0.78,
+      padding: 0,
+    });
+    return node;
+  }
   return buildShape()
     .id(spec.id)
     .shapeType("RECTANGLE")
@@ -1541,14 +1603,22 @@ function makeBarShape(spec) {
     .build();
 }
 
-const sameBar = (item, spec) =>
-  Math.abs((item.position?.x ?? 0) - spec.x) < 0.5 &&
-  Math.abs((item.position?.y ?? 0) - spec.y) < 0.5 &&
-  Math.abs((item.width ?? 0) - spec.width) < 0.5 &&
-  Math.abs((item.height ?? 0) - spec.height) < 0.5 &&
-  item.style?.fillColor === spec.fillColor &&
-  item.style?.fillOpacity === spec.fillOpacity &&
-  item.visible === spec.visible;
+const sameBar = (item, spec) => {
+  const samePlace =
+    Math.abs((item.position?.x ?? 0) - spec.x) < 0.5 &&
+    Math.abs((item.position?.y ?? 0) - spec.y) < 0.5 &&
+    item.visible === spec.visible;
+  if (!samePlace) return false;
+  if (spec.kind === "text") {
+    return item.text?.plainText === spec.text &&
+      Math.abs((item.text?.width ?? 0) - spec.width) < 0.5 &&
+      item.text?.style?.fontSize === spec.fontSize;
+  }
+  return Math.abs((item.width ?? 0) - spec.width) < 0.5 &&
+    Math.abs((item.height ?? 0) - spec.height) < 0.5 &&
+    item.style?.fillColor === spec.fillColor &&
+    item.style?.fillOpacity === spec.fillOpacity;
+};
 
 function startBackgroundPage() {
   let role = "PLAYER";
@@ -1609,11 +1679,18 @@ function startBackgroundPage() {
           const s = toUpdate.get(d.id);
           if (!s) continue;
           d.position = { x: s.x, y: s.y };
-          d.width = s.width;
-          d.height = s.height;
-          d.style.fillColor = s.fillColor;
-          d.style.fillOpacity = s.fillOpacity;
           d.visible = s.visible;
+          if (s.kind === "text") {
+            d.text.plainText = s.text;
+            d.text.width = s.width;
+            d.text.height = s.height;
+            d.text.style.fontSize = s.fontSize;
+          } else {
+            d.width = s.width;
+            d.height = s.height;
+            d.style.fillColor = s.fillColor;
+            d.style.fillOpacity = s.fillOpacity;
+          }
         }
       });
     }
