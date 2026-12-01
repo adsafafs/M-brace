@@ -45,6 +45,14 @@ const el = (tag, className, text) => {
   return node;
 };
 
+function injectStyles(id, css) {
+  if (typeof document === "undefined" || $(id)) return;
+  const style = document.createElement("style");
+  style.id = id;
+  style.textContent = css;
+  document.head.appendChild(style);
+}
+
 // ------------------------------- dice
 export function parseDice(expression) {
   const text = String(expression ?? "").replace(/\s+/g, "").toLowerCase();
@@ -142,14 +150,23 @@ export function normalizeAttack(input, index = 0) {
   const oldKind = String(input.kind ?? input.type ?? "attack").toLowerCase();
   const kind = oldKind === "heal" ? "heal" : oldKind === "save" || oldKind === "manual" ? "manual" : "attack";
   const rawDamage = input.damage ?? input.damageFormula ?? input.dice ?? input.formula ?? (kind === "heal" ? "1d8" : "1");
-  const damage = (Array.isArray(rawDamage) ? rawDamage : [rawDamage])
+  let damage = (Array.isArray(rawDamage) ? rawDamage : [rawDamage])
     .map(damagePart)
     .filter(Boolean)
     .join("+")
     .replace(/\+-/g, "-") || "1";
-  if (!parseDice(damage)) return null;
 
   let notes = String(input.notes ?? input.description ?? "").slice(0, 160);
+  if (!parseDice(damage)) {
+    const m = /^([+-]?(?:\d*d\d+|\d+)(?:\s*[+-]\s*(?:\d*d\d+|\d+))*)\s+([a-z].*)$/i.exec(damage.trim());
+    if (m && parseDice(m[1])) {
+      damage = m[1].replace(/\s+/g, "");
+      if (!notes) notes = m[2].trim().slice(0, 160);
+    } else {
+      return null;
+    }
+  }
+
   if (oldKind === "save" && input.save && !notes) {
     const { ability = "dex", dc, halfOnSuccess } = input.save;
     notes = `${String(ability).toUpperCase()} save DC ${int(dc, 13, 1, 40)}${halfOnSuccess ? "; half damage on success" : ""}`;
@@ -195,6 +212,107 @@ export function normalizeSheet(input) {
     playersSeeHpBar: playersSeeStats,
     attacks: attacks.map(normalizeAttack).filter(Boolean).slice(0, 32),
   };
+}
+
+export function exportSheetJson(sheet) {
+  const s = normalizeSheet(sheet);
+  return JSON.stringify({
+    version: 1,
+    name: s.name,
+    maxHp: s.maxHp,
+    hp: s.hp,
+    tempHp: s.tempHp,
+    ac: s.ac,
+    initiativeBonus: s.initiativeBonus,
+    playersSeeStats: s.playersSeeStats,
+    attacks: s.attacks.map((a) => ({
+      name: a.name,
+      kind: a.kind,
+      toHit: a.kind === "attack" ? a.toHit : null,
+      damage: a.damage,
+      ...(a.notes ? { notes: a.notes } : {}),
+    })),
+  }, null, 2);
+}
+
+export function parseSheetJson(raw) {
+  let text = String(raw ?? "").trim();
+  if (!text) throw new Error("Paste character JSON first.");
+  const fence = text.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
+  if (fence) text = fence[1].trim();
+
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    const start = text.indexOf("{");
+    const end = text.lastIndexOf("}");
+    if (start >= 0 && end > start) {
+      try {
+        parsed = JSON.parse(text.slice(start, end + 1));
+      } catch {
+        throw new Error("Invalid JSON. Check syntax and try again.");
+      }
+    } else {
+      throw new Error("Invalid JSON. Check syntax and try again.");
+    }
+  }
+  return normalizeSheet(parsed);
+}
+
+export function buildAiPrompt(characterHint = "") {
+  const target = String(characterHint || "").trim() || "[PASTE STATBLOCK, CLASS/LEVEL, OR DESCRIPTION HERE]";
+  return `Convert the following D&D 5e character or monster into a single valid JSON object for Arcane Arena.
+Return ONLY raw JSON (no markdown commentary).
+
+Schema:
+{
+  "version": 1,
+  "name": "string (max 48 chars)",
+  "maxHp": 10,
+  "hp": 10,
+  "tempHp": 0,
+  "ac": 10,
+  "initiativeBonus": 0,
+  "playersSeeStats": true,
+  "attacks": [
+    {
+      "name": "string (max 40 chars)",
+      "kind": "attack | heal | manual",
+      "toHit": 5,
+      "damage": "1d8+3",
+      "notes": "optional string (max 160 chars)"
+    }
+  ]
+}
+
+Rules:
+- "playersSeeStats": true for PCs/allies, false for hidden enemy/NPC stats.
+- "attacks" (up to 32 items):
+  - Use kind "attack" for attack rolls with integer "toHit", or "toHit": null for auto-hit (e.g., Magic Missile).
+  - Use kind "heal" for healing spells/abilities with "toHit": null.
+  - Use kind "manual" for saving throws, AoEs, multiattack notes, conditions, or homebrew/edge-case rules, with "toHit": null, "damage": "1" (or roll formula), and details in "notes".
+- "damage" MUST be a pure dice/integer formula using + or - only (e.g., "1d8+4", "2d6+3+1d6", "10"). Put damage types, save DCs, ranges, and riders in "notes".
+
+Example:
+{
+  "version": 1,
+  "name": "Aelar Voss",
+  "maxHp": 38,
+  "hp": 38,
+  "tempHp": 0,
+  "ac": 16,
+  "initiativeBonus": 3,
+  "playersSeeStats": true,
+  "attacks": [
+    { "name": "Longsword", "kind": "attack", "toHit": 6, "damage": "1d8+3", "notes": "Slashing; 1d10+3 versatile" },
+    { "name": "Fireball (DC 14)", "kind": "manual", "toHit": null, "damage": "8d6", "notes": "DEX save DC 14, 20ft radius, half on save" },
+    { "name": "Healing Word", "kind": "heal", "toHit": null, "damage": "1d4+3", "notes": "Bonus action, 60ft" }
+  ]
+}
+
+Character / Monster to convert:
+${target}`;
 }
 
 export function sheetFromItem(item) {
@@ -411,12 +529,12 @@ export function buildOrder(items, role = "GM") {
 
 const idsFrom = (list) => [...new Set((list || []).map((i) => (typeof i === "string" ? i : i?.id)).filter(Boolean))];
 
-async function requestInitiative(action, itemsOrIds) {
+async function requestInitiative(action, itemsOrIds, extra = {}) {
   const ids = idsFrom(itemsOrIds);
   if (!ids.length) return { status: "none", rolls: [] };
-  if ((await getRole()) === "GM") return applyInitiativeRequest({ action, ids });
+  if ((await getRole()) === "GM") return applyInitiativeRequest({ action, ids, ...extra });
   try {
-    await OBR.broadcast.sendMessage(CHANNEL, { type: "initiative-op", action, ids }, { destination: "REMOTE" });
+    await OBR.broadcast.sendMessage(CHANNEL, { type: "initiative-op", action, ids, ...extra }, { destination: "REMOTE" });
     return { status: "pending", rolls: [] };
   } catch (error) {
     return { status: "error", error, rolls: [] };
@@ -425,11 +543,18 @@ async function requestInitiative(action, itemsOrIds) {
 
 export const addToInitiative = (itemsOrIds) => requestInitiative("add", itemsOrIds);
 export const removeFromInitiative = (itemsOrIds) => requestInitiative("remove", itemsOrIds);
+export const setInitiative = (tokenId, value) => requestInitiative("set", [tokenId], { value });
 
 export async function applyInitiativeRequest(request) {
   if ((await getRole()) !== "GM") return { status: "denied", rolls: [] };
   const ids = idsFrom(request?.ids);
-  if (!ids.length || !["add", "remove"].includes(request?.action)) return { status: "none", rolls: [] };
+  if (!ids.length || !["add", "remove", "set"].includes(request?.action)) return { status: "none", rolls: [] };
+  let setVal = null;
+  if (request.action === "set") {
+    const n = Number(request.value);
+    if (!Number.isFinite(n)) return { status: "none", rolls: [] };
+    setVal = clamp(Math.round(n * 100) / 100, -99, 999);
+  }
   const rolls = [];
   await OBR.scene.items.updateItems(
     (item) => ids.includes(item.id),
@@ -438,7 +563,9 @@ export async function applyInitiativeRequest(request) {
         const meta = (draft.metadata ||= {});
         if (request.action === "remove") {
           delete meta[INITIATIVE_KEY];
-        } else if (isImage(draft) && !draft.attachedTo && !meta[INITIATIVE_KEY]) {
+        } else if (request.action === "set" && isImage(draft) && !draft.attachedTo) {
+          meta[INITIATIVE_KEY] = { initiative: setVal };
+        } else if (request.action === "add" && isImage(draft) && !draft.attachedTo && !meta[INITIATIVE_KEY]) {
           const sheet = sheetFromItem(draft);
           const d20 = rollDie(20);
           const bonus = sheet?.initiativeBonus ?? 0;
@@ -572,12 +699,50 @@ export async function registerContextMenus() {
 
 // ------------------------------- combat panel page
 function startPanelPage() {
+  injectStyles("aa-panel-extra-styles", `
+    .aa-init-input {
+      width: 56px;
+      text-align: right;
+      font: inherit;
+      font-weight: 600;
+      color: inherit;
+      background: rgba(127, 127, 127, 0.14);
+      border: 1px solid rgba(127, 127, 127, 0.3);
+      border-radius: 6px;
+      padding: 2px 6px;
+      margin-left: auto;
+    }
+    .aa-init-input:focus {
+      outline: 2px solid var(--accent, #6c8cff);
+      outline-offset: -1px;
+      background: rgba(127, 127, 127, 0.22);
+    }
+    .aa-turn-remove {
+      background: transparent;
+      border: none;
+      color: inherit;
+      opacity: 0.55;
+      cursor: pointer;
+      padding: 2px 5px;
+      margin-left: 4px;
+      font-size: 14px;
+      line-height: 1;
+      border-radius: 4px;
+    }
+    .aa-turn-remove:hover {
+      opacity: 1;
+      color: var(--red, #e05252);
+      background: rgba(224, 82, 82, 0.12);
+    }
+  `);
+
   let role = "PLAYER";
   let token = null;
   let order = [];
   let turn = { ...EMPTY_TURN };
   let pendingAttack = null;
   let pendingTarget = null;
+  let deferredTurnRender = false;
   const logs = [];
 
   function setLog(message, kind = "info") {
@@ -688,6 +853,12 @@ function startPanelPage() {
     $("clear-order").disabled = !gm || !order.length;
 
     const list = $("turn-list");
+    if (document.activeElement?.classList?.contains("aa-init-input") && list.contains(document.activeElement)) {
+      deferredTurnRender = true;
+      return;
+    }
+    deferredTurnRender = false;
+
     if (!order.length) {
       list.className = "empty";
       list.textContent = "No combatants yet.";
@@ -699,7 +870,73 @@ function startPanelPage() {
       const row = el("div", `turn-row${active ? " active" : ""}`);
       const name = el("span", "turn-name", entry.name + (entry.hidden && gm ? " (hidden)" : ""));
       if (active) name.append(el("span", "turn-current", "Now"));
-      row.append(el("span", "turn-number", String(idx + 1)), name, el("span", "turn-initiative", String(entry.initiative)));
+
+      const initInput = el("input", "aa-init-input");
+      initInput.type = "number";
+      initInput.step = "any";
+      initInput.min = "-99";
+      initInput.max = "999";
+      initInput.value = String(entry.initiative);
+      initInput.title = "Edit initiative (Enter to apply; decimals like 15.5 break ties)";
+      initInput.setAttribute("aria-label", `${entry.name} initiative`);
+
+      let canceled = false;
+      const commitInit = async () => {
+        if (canceled) return;
+        const raw = initInput.value.trim();
+        const parsed = raw ? Number(raw) : NaN;
+        if (!Number.isFinite(parsed)) {
+          initInput.value = String(entry.initiative);
+          return;
+        }
+        const nextVal = clamp(Math.round(parsed * 100) / 100, -99, 999);
+        if (nextVal === entry.initiative) {
+          initInput.value = String(entry.initiative);
+          return;
+        }
+        const res = await setInitiative(entry.id, nextVal);
+        if (res.status === "pending") setLog(`${entry.name}: initiative change (${nextVal}) sent to GM.`);
+        else if (res.status === "applied") setLog(`${entry.name}: initiative set to ${nextVal}.`);
+        else {
+          initInput.value = String(entry.initiative);
+          setLog("Could not update initiative.", "miss");
+        }
+      };
+
+      initInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          initInput.blur();
+        } else if (e.key === "Escape") {
+          canceled = true;
+          initInput.value = String(entry.initiative);
+          initInput.blur();
+        }
+      });
+      initInput.addEventListener("focus", () => {
+        canceled = false;
+        initInput.select();
+      });
+      initInput.addEventListener("blur", () => {
+        commitInit().finally(() => {
+          if (deferredTurnRender) renderTurns();
+        });
+      });
+
+      row.append(el("span", "turn-number", String(idx + 1)), name, initInput);
+
+      if (gm) {
+        const rm = el("button", "aa-turn-remove", "×");
+        rm.type = "button";
+        rm.title = `Remove ${entry.name} from initiative`;
+        rm.setAttribute("aria-label", `Remove ${entry.name}`);
+        rm.addEventListener("click", async () => {
+          const res = await removeFromInitiative([entry.id]);
+          if (res.status === "applied") setLog(`Removed ${entry.name} from initiative.`);
+          else if (res.status === "error") setLog("Could not remove combatant.", "miss");
+        });
+        row.append(rm);
+      }
       return row;
     }));
   }
@@ -906,6 +1143,63 @@ function startPanelPage() {
 
 // ------------------------------- statblock editor page
 function startEditorPage() {
+  injectStyles("aa-editor-extra-styles", `
+    .aa-tools {
+      margin-top: 10px;
+      border: 1px solid var(--border, rgba(127, 127, 127, 0.28));
+      border-radius: 8px;
+      padding: 8px 10px;
+      background: var(--panel, rgba(127, 127, 127, 0.08));
+    }
+    .aa-tools summary {
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 600;
+      user-select: none;
+    }
+    .aa-tools-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .aa-btn-sm {
+      font: inherit;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 4px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border, rgba(127, 127, 127, 0.32));
+      background: rgba(127, 127, 127, 0.14);
+      color: inherit;
+      cursor: pointer;
+    }
+    .aa-btn-sm:hover:not(:disabled) {
+      background: rgba(127, 127, 127, 0.24);
+    }
+    .aa-btn-sm:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    .aa-json-box {
+      width: 100%;
+      box-sizing: border-box;
+      margin-top: 8px;
+      padding: 6px 8px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px;
+      line-height: 1.35;
+      border-radius: 6px;
+      border: 1px solid var(--border, rgba(127, 127, 127, 0.32));
+      background: rgba(0, 0, 0, 0.18);
+      color: inherit;
+      resize: vertical;
+    }
+    body.light .aa-json-box {
+      background: rgba(255, 255, 255, 0.75);
+    }
+  `);
+
   const tokenId = new URLSearchParams(location.search).get("token");
   const controlIds = [
     "sheet-name", "sheet-hp", "sheet-max-hp", "sheet-temp-hp", "sheet-ac",
@@ -913,13 +1207,22 @@ function startEditorPage() {
   ];
   let originalSheet = null;
   let hadSheet = false;
+  let toolsDisabled = false;
+  let jsonTools = null;
 
   const setStatus = (msg, type = "") => {
     const s = $("editor-status");
     s.textContent = msg;
     s.className = `status ${type}`;
   };
-  const disableEditor = () => controlIds.forEach((id) => { $(id).disabled = true; });
+  const disableEditor = () => {
+    toolsDisabled = true;
+    controlIds.forEach((id) => { $(id).disabled = true; });
+    if (jsonTools) {
+      jsonTools.loadBtn.disabled = true;
+      jsonTools.importBtn.disabled = true;
+    }
+  };
   const close = () => OBR.popover.close(STATBLOCK_POPOVER_ID).catch(() => {});
 
   function readNum(id, label, fallback, min, max) {
@@ -929,9 +1232,26 @@ function startEditorPage() {
     return clamp(Number.parseInt(raw, 10), min, max);
   }
 
-  function showSheet(sheet, exists) {
-    originalSheet = sheet;
-    hadSheet = exists;
+  function readFormSheet(allowEmptyName = false) {
+    const rawName = $("sheet-name").value.trim();
+    const name = rawName || (allowEmptyName ? "Unnamed" : "");
+    if (!name) throw new Error("Enter a name for this token.");
+    const maxHp = readNum("sheet-max-hp", "Max HP", 10, 1, 9999);
+    const pub = $("sheet-public").checked;
+    return normalizeSheet({
+      name,
+      hp: readNum("sheet-hp", "Current HP", maxHp, 0, 9999),
+      maxHp,
+      tempHp: readNum("sheet-temp-hp", "Temp HP", 0, 0, 999),
+      ac: readNum("sheet-ac", "AC", 10, 0, 60),
+      initiativeBonus: readNum("sheet-initiative", "Initiative bonus", 0, -20, 20),
+      playersSeeStats: pub,
+      playersSeeHpBar: pub,
+      attacks: parseActionLines($("sheet-attacks").value),
+    });
+  }
+
+  function populateForm(sheet) {
     $("sheet-name").value = sheet.name;
     $("sheet-hp").value = String(sheet.hp);
     $("sheet-max-hp").value = String(sheet.maxHp);
@@ -943,23 +1263,128 @@ function startEditorPage() {
     document.title = `${sheet.name} — Statblock`;
   }
 
+  function showSheet(sheet, exists) {
+    originalSheet = sheet;
+    hadSheet = exists;
+    populateForm(sheet);
+  }
+
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function mountJsonTools() {
+    const details = el("details", "aa-tools");
+    const summary = el("summary", "", "JSON Import / Export & AI Prompt");
+    const topRow = el("div", "aa-tools-row");
+    const bottomRow = el("div", "aa-tools-row");
+
+    const exportBtn = el("button", "aa-btn-sm", "Export JSON");
+    const downloadBtn = el("button", "aa-btn-sm", "Download .json");
+    const importBtn = el("button", "aa-btn-sm", "Import .json");
+    const promptBtn = el("button", "aa-btn-sm", "AI Prompt");
+    const loadBtn = el("button", "aa-btn-sm", "Load JSON into Editor");
+    const clearBtn = el("button", "aa-btn-sm", "Clear");
+
+    [exportBtn, downloadBtn, importBtn, promptBtn, loadBtn, clearBtn].forEach((b) => { b.type = "button"; });
+    importBtn.disabled = toolsDisabled;
+    loadBtn.disabled = toolsDisabled;
+
+    const fileInput = document.createElement("input");
+    fileInput.type = "file";
+    fileInput.accept = ".json,application/json";
+    fileInput.style.display = "none";
+
+    const box = el("textarea", "aa-json-box");
+    box.rows = 6;
+    box.spellcheck = false;
+    box.placeholder = "Paste character JSON here, or click Export JSON / AI Prompt...";
+
+    const currentExportable = () => {
+      try {
+        return readFormSheet(true);
+      } catch {
+        return originalSheet || defaultSheet("Character");
+      }
+    };
+
+    const applyJson = (raw) => {
+      if (toolsDisabled) return;
+      try {
+        const imported = parseSheetJson(raw);
+        populateForm(imported);
+        setStatus("JSON loaded into editor. Tweak fields if needed, then click Save.", "ok");
+      } catch (err) {
+        setStatus(err.message || "Could not import JSON.", "error");
+      }
+    };
+
+    exportBtn.addEventListener("click", async () => {
+      const json = exportSheetJson(currentExportable());
+      box.value = json;
+      const copied = await copyText(json);
+      setStatus(copied ? "Exported JSON copied to clipboard." : "Exported JSON shown below (press Ctrl+C to copy).", "ok");
+    });
+
+    downloadBtn.addEventListener("click", () => {
+      const sheet = currentExportable();
+      const json = exportSheetJson(sheet);
+      const slug = sheet.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "character";
+      const blob = new Blob([json], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${slug}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setStatus(`Downloaded ${slug}.json.`, "ok");
+    });
+
+    importBtn.addEventListener("click", () => fileInput.click());
+    fileInput.addEventListener("change", async () => {
+      const file = fileInput.files?.[0];
+      fileInput.value = "";
+      if (!file) return;
+      const text = await file.text();
+      box.value = text;
+      applyJson(text);
+    });
+
+    promptBtn.addEventListener("click", async () => {
+      const hint = $("sheet-name")?.value?.trim();
+      const prompt = buildAiPrompt(hint && hint !== "New Character" ? hint : "");
+      box.value = prompt;
+      const copied = await copyText(prompt);
+      setStatus(
+        copied
+          ? "AI prompt copied! Paste into an AI, then paste its JSON back here."
+          : "AI prompt shown below (press Ctrl+C to copy).",
+        "ok"
+      );
+    });
+
+    loadBtn.addEventListener("click", () => applyJson(box.value));
+    clearBtn.addEventListener("click", () => { box.value = ""; });
+
+    topRow.append(exportBtn, downloadBtn, importBtn, promptBtn);
+    bottomRow.append(loadBtn, clearBtn);
+    details.append(summary, topRow, box, bottomRow, fileInput);
+
+    const statusNode = $("editor-status");
+    if (statusNode?.parentElement) statusNode.insertAdjacentElement("afterend", details);
+    else document.body.appendChild(details);
+
+    jsonTools = { loadBtn, importBtn };
+  }
+
   async function save() {
     try {
-      const name = $("sheet-name").value.trim();
-      if (!name) throw new Error("Enter a name for this token.");
-      const maxHp = readNum("sheet-max-hp", "Max HP", 10, 1, 9999);
-      const pub = $("sheet-public").checked;
-      const sheet = normalizeSheet({
-        name,
-        hp: readNum("sheet-hp", "Current HP", maxHp, 0, 9999),
-        maxHp,
-        tempHp: readNum("sheet-temp-hp", "Temp HP", 0, 0, 999),
-        ac: readNum("sheet-ac", "AC", 10, 0, 60),
-        initiativeBonus: readNum("sheet-initiative", "Initiative bonus", 0, -20, 20),
-        playersSeeStats: pub,
-        playersSeeHpBar: pub,
-        attacks: parseActionLines($("sheet-attacks").value),
-      });
+      const sheet = readFormSheet(false);
 
       const ops = hadSheet ? [] : [{ op: "replace", sheet }];
       if (hadSheet) {
@@ -1001,6 +1426,7 @@ function startEditorPage() {
   }
 
   OBR.onReady(async () => {
+    mountJsonTools();
     $("save-sheet").addEventListener("click", save);
     $("remove-sheet").addEventListener("click", () => remove().catch(() => setStatus("Could not remove this statblock.", "error")));
     $("close-editor").addEventListener("click", close);
