@@ -242,6 +242,67 @@ test("actionRoll auto-hit and heal are not stat-modified", () => {
   assert.equal(actionRoll(sheet, heal).damage, "1d8+4");
 });
 
+test("normalizeSheet defaults type to pc and sets level", () => {
+  const sheet = normalizeSheet({ name: "Fighter", stats: { str: 16 } });
+  assert.equal(sheet.type, "pc");
+  assert.equal(sheet.level, 1);
+});
+
+test("normalizeSheet npc has no level and type npc", () => {
+  const sheet = normalizeSheet({ name: "Goblin", type: "npc", stats: { str: 10, dex: 14 } });
+  assert.equal(sheet.type, "npc");
+  assert.equal(sheet.level, undefined);
+});
+
+test("normalizeSheet pc accepts level and type pc", () => {
+  const sheet = normalizeSheet({ name: "Fighter", type: "pc", level: 5, stats: { str: 16 } });
+  assert.equal(sheet.type, "pc");
+  assert.equal(sheet.level, 5);
+});
+
+test("normalizeSheet rejects invalid type", () => {
+  assert.throws(() => normalizeSheet({ name: "Bad", type: "monster", stats: { str: 10 } }), /type must be/);
+});
+
+test("actionRoll npc does not add proficiency even when proficient is true", () => {
+  const sheet = normalizeSheet({ name: "Ogre", type: "npc", stats: { str: 18 } });
+  const atk = normalizeAttack({
+    name: "Club", kind: "attack", toHit: 0,
+    attackStat: "str", damageStat: "str", proficient: true,
+    damage: "1d6",
+  });
+  const roll = actionRoll(sheet, atk);
+  // str 18 -> +4, no proficiency (npc), flat toHit 0
+  assert.equal(roll.toHit, 4);
+  assert.equal(roll.proficient, true);
+});
+
+test("actionRoll npc attackStat still applies ability modifier", () => {
+  const sheet = normalizeSheet({ name: "Ogre", type: "npc", stats: { str: 18, dex: 10 } });
+  const atk = normalizeAttack({
+    name: "Club", kind: "attack", toHit: 0,
+    attackStat: "str", damageStat: "str",
+    damage: "1d6",
+  });
+  const roll = actionRoll(sheet, atk);
+  assert.equal(roll.toHit, 4); // str 18 -> +4, no proficiency
+  assert.equal(roll.damage, "1d6+4");
+});
+
+test("exportSheetJson omits level for npc", () => {
+  const sheet = normalizeSheet({ name: "Orc", type: "npc", stats: { str: 16 } });
+  const json = JSON.parse(exportSheetJson(sheet));
+  assert.equal(json.type, "npc");
+  assert.equal(json.level, undefined);
+});
+
+test("exportSheetJson includes level for pc", () => {
+  const sheet = normalizeSheet({ name: "Fighter", type: "pc", level: 5, stats: { str: 16 } });
+  const json = JSON.parse(exportSheetJson(sheet));
+  assert.equal(json.type, "pc");
+  assert.equal(json.level, 5);
+});
+
 test("action lines round-trip attackStat, damageStat, and proficient", () => {
   const source = [
     "Longsword | attack | +3 | 1d8+3 | str | str | true |",

@@ -1,5 +1,6 @@
 {
   "name": "Goblin Boss",
+  "type": "pc",
   "level": 3,
   "className": "Fighter",
   "ancestry": "Goblinoid",

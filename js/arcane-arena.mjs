@@ -169,8 +169,11 @@ function normalizeStats(input) {
 const shortText = (value, max = 40) => String(value ?? "").trim().replace(/\s+/g, " ").slice(0, max);
 /** Optional, user-facing character details. Empty strings are omitted from exports by the caller. */
 function normalizeTags(src) {
+  const type = String(src.type ?? "pc");
+  if (!["pc", "npc"].includes(type)) throw new Error("Character type must be 'pc' or 'npc'.");
   return {
-    level: int(src.level ?? src.characterLevel, 1, 1, 20),
+    ...(type === "pc" ? { level: int(src.level ?? src.characterLevel, 1, 1, 20) } : {}),
+    type,
     className: shortText(src.className ?? src.class),
     ancestry: shortText(src.ancestry ?? src.race ?? src.species),
     background: shortText(src.background),
@@ -188,6 +191,7 @@ export function defaultSheet(name = "New Character") {
   return {
     version: 1,
     name: String(name || "New Character").slice(0, 48),
+    type: "pc",
     level: 1, className: "", ancestry: "", background: "", speed: 30,
     maxHp: 10, hp: 10, tempHp: 0, ac: 10,
     initiativeBonus: 0, stats: defaultStats(),
@@ -253,7 +257,7 @@ export function normalizeAttack(input, index = 0) {
  */
 export function actionRoll(sheet, attack) {
   const modFor = (key) => key ? abilityModifier(sheet.stats?.[key] ?? 10) : 0;
-  const prof = proficiencyBonus(sheet.level);
+  const prof = sheet.type === "npc" ? 0 : proficiencyBonus(sheet.level ?? 1);
   const auto = attack.toHit === null && !attack.attackStat && !attack.proficient;
   const baseToHit = attack.toHit ?? 0;
   const toHit = attack.kind !== "attack" || auto ? null
@@ -290,7 +294,7 @@ export function normalizeSheet(input) {
   for (const key of ["sheet", "character", "name", "characterName", "maxHp", "hpMax", "hitPoints", "hp",
     "currentHp", "tempHp", "temp", "ac", "armorClass", "initiativeBonus", "initiative", "attacks", "actions",
     "playersSeeStats", "playersSeeHpBar", "sheetType", "level", "characterLevel", "className", "class",
-    "ancestry", "race", "species", "background", "speed", "speedFt", "movement", "stats", "version"])
+    "ancestry", "race", "species", "background", "speed", "speedFt", "movement", "stats", "version", "type"])
     delete legacy[key];
   return {
     version: 1,
@@ -313,7 +317,7 @@ export function exportSheetJson(sheet) {
   if (s.ancestry) tags.ancestry = s.ancestry;
   if (s.background) tags.background = s.background;
   return JSON.stringify({
-    version: 1, name: s.name, level: s.level, ...tags, speed: s.speed,
+    version: 1, name: s.name, type: s.type, ...(s.type === "pc" ? { level: s.level } : {}), ...tags, speed: s.speed,
     maxHp: s.maxHp, hp: s.hp, tempHp: s.tempHp,
     ac: s.ac, initiativeBonus: s.initiativeBonus,
     stats: { ...s.stats },
@@ -350,6 +354,7 @@ Schema:
 {
   "version": 1,
   "name": "string (max 48 chars)",
+  "type": "pc",
   "level": 1,
   "className": "Fighter",
   "ancestry": "Human",
@@ -376,7 +381,8 @@ Schema:
   ]
 }
 Rules:
-- "level" is 1-20, "speed" is feet per round (0-120). "className", "ancestry", "background" are optional free text.
+- "type" is "pc" or "npc". PCs have a level (1-20) and proficiency bonus. NPCs have no level and no proficiency bonus.
+- "level" is 1-20 (pc only), "speed" is feet per round (0-120). "className", "ancestry", "background" are optional free text.
 - "stats" are the six ability scores (1-30). Modifiers and proficiency bonus are derived, never stored separately.
 - "playersSeeStats": true for PCs/allies, false for hidden enemy/NPC stats.
 - "attacks" (up to 32 items):
@@ -385,7 +391,7 @@ Rules:
   - Use kind "manual" for saving throws, AoEs, multiattack notes, conditions, or homebrew/edge-case rules, with "toHit": null, "damage": "1" (or roll formula), and details in "notes".
   - "attackStat" is the ability key (str/dex/con/int/wis/cha) added to the attack roll; omit or null for a flat bonus.
   - "damageStat" is the ability key added to damage; omit or null for no damage modifier.
-  - "proficient": true adds proficiency bonus to the attack roll (attack kind only).
+  - "proficient": true adds proficiency bonus to the attack roll (attack kind only, pc type only; NPCs never add proficiency).
 - "damage" MUST be a pure dice/integer formula using + or - only (e.g., "1d8+4", "2d6+3+1d6", "10"). Put damage types, save DCs, ranges, and riders in "notes".
 Example:
 {
@@ -1105,7 +1111,7 @@ function startPanelPage() {
       const sheet = sheetFromItem(item);
       const privateStats = sheet && state.role !== "GM" && sheet.playersSeeStats === false;
       const meta = privateStats ? "Stats hidden"
-        : sheet ? `Lv ${sheet.level} · HP ${sheet.hp}/${sheet.maxHp} · AC ${sheet.ac}` : "No sheet";
+        : sheet ? `Lv ${sheet.type === "npc" ? "—" : sheet.level} · HP ${sheet.hp}/${sheet.maxHp} · AC ${sheet.ac}` : "No sheet";
       const button = el("button", `character-choice${item.id === selectedCharacterId ? " active" : ""}`);
       button.type = "button";
       button.setAttribute("aria-pressed", String(item.id === selectedCharacterId));
@@ -1165,7 +1171,7 @@ function startPanelPage() {
     if (ui.characterMeta) ui.characterMeta.textContent = !sheet
       ? "No statblock yet — edit this token to add one."
       : isPrivate ? "This statblock is private."
-      : [`Level ${sheet.level}`, tags || null, "Token statblock"].filter(Boolean).join(" · ");
+      : [sheet.type === "npc" ? "NPC" : `Level ${sheet.level}`, tags || null, "Token statblock"].filter(Boolean).join(" · ");
     if (ui.damageSelf) ui.damageSelf.disabled = locked;
     if (ui.healSelf) ui.healSelf.disabled = locked;
     if (ui.hpAmount) ui.hpAmount.disabled = locked;
@@ -1185,11 +1191,11 @@ function startPanelPage() {
       return;
     }
     ui.characterStats?.append(
-      el("span", "stat", `Level ${sheet.level}`),
+      el("span", "stat", sheet.type === "npc" ? "NPC" : `Level ${sheet.level}`),
       el("span", "stat", `HP ${sheet.hp}/${sheet.maxHp}${sheet.tempHp ? ` +${sheet.tempHp} temp` : ""}`),
       el("span", "stat", `AC ${sheet.ac}`),
       el("span", "stat", `INIT ${formatMod(sheet.initiativeBonus)}`),
-      el("span", "stat", `PROF ${formatMod(proficiencyBonus(sheet.level))}`),
+      el("span", "stat", sheet.type === "npc" ? "PROF —" : `PROF ${formatMod(proficiencyBonus(sheet.level))}`),
       el("span", "stat", `SPD ${sheet.speed} ft`)
     );
     renderAbilityReadout(sheet);
@@ -1253,7 +1259,7 @@ function startPanelPage() {
       copy.append(
         el("strong", "library-name", entry.sheet.name),
         el("span", "library-meta",
-          `Lv ${entry.sheet.level}${entry.sheet.className ? ` ${entry.sheet.className}` : ""} · HP ${entry.sheet.maxHp} · AC ${entry.sheet.ac} · INIT ${formatMod(entry.sheet.initiativeBonus)} · ${n} action${n === 1 ? "" : "s"}`),
+          `Lv ${entry.sheet.type === "npc" ? "—" : entry.sheet.level}${entry.sheet.className ? ` ${entry.sheet.className}` : ""} · HP ${entry.sheet.maxHp} · AC ${entry.sheet.ac} · INIT ${formatMod(entry.sheet.initiativeBonus)} · ${n} action${n === 1 ? "" : "s"}`),
       );
       row.append(copy);
       const actions = el("div", "library-actions");
@@ -1672,7 +1678,8 @@ function startEditorPage() {
     name: $("sheet-name"), hp: $("sheet-hp"), maxHp: $("sheet-max-hp"), tempHp: $("sheet-temp-hp"),
     ac: $("sheet-ac"), initiative: $("sheet-initiative"), public: $("sheet-public"),
     level: $("sheet-level"), speed: $("sheet-speed"), className: $("sheet-class"),
-    ancestry: $("sheet-ancestry"), background: $("sheet-background"),
+    ancestry: $("sheet-ancestry"), background: $("sheet-background"), type: $("sheet-type"),
+    levelRow: $("sheet-level-row"),
     stats: Object.fromEntries(ABILITY_KEYS.map((key) => [key, $(`stat-${key}`)])),
     statMods: Object.fromEntries(ABILITY_KEYS.map((key) => [key, $(`mod-${key}`)])),
     proficiency: $("proficiency-badge"),
@@ -1680,7 +1687,7 @@ function startEditorPage() {
     close: $("close-editor"), status: $("editor-status"),
   };
   const controlEls = [ui.name, ui.hp, ui.maxHp, ui.tempHp, ui.ac, ui.initiative, ui.level, ui.speed,
-    ui.className, ui.ancestry, ui.background, ...Object.values(ui.stats), ui.public,
+    ui.className, ui.ancestry, ui.background, ui.type, ...Object.values(ui.stats), ui.public,
     ui.attacks, ui.addAttack, ui.save, ui.remove].filter(Boolean);
   const state = { originalSheet: null, hadSheet: false, toolsDisabled: false, saving: false, nextActionId: 1 };
   let jsonTools = null, jsonMounted = false;
@@ -1714,9 +1721,14 @@ function startEditorPage() {
       out.classList.toggle("negative", mod < 0);
     }
     if (ui.proficiency) {
-      const level = peekInt(ui.level, 1, 1, 20);
-      ui.proficiency.textContent = `Prof ${formatMod(proficiencyBonus(level))}`;
-      ui.proficiency.title = `Proficiency bonus ${formatMod(proficiencyBonus(level))} at level ${level}`;
+      if (ui.type && ui.type.checked) {
+        ui.proficiency.textContent = "—";
+        ui.proficiency.title = "NPCs have no level or proficiency bonus";
+      } else {
+        const level = peekInt(ui.level, 1, 1, 20);
+        ui.proficiency.textContent = `Prof ${formatMod(proficiencyBonus(level))}`;
+        ui.proficiency.title = `Proficiency bonus ${formatMod(proficiencyBonus(level))} at level ${level}`;
+      }
     }
   }
   function makeActionSelect(options, value, className = "") {
@@ -1911,9 +1923,11 @@ function startEditorPage() {
     for (const key of ABILITY_KEYS) {
       stats[key] = readNum(ui.stats[key], `${key.toUpperCase()} score`, 10, 1, 30);
     }
+    const isNpc = Boolean(ui.type?.checked);
     return normalizeSheet({
       name,
-      level: readNum(ui.level, "Level", 1, 1, 20),
+      type: isNpc ? "npc" : "pc",
+      ...(isNpc ? {} : { level: readNum(ui.level, "Level", 1, 1, 20) }),
       className: ui.className?.value.trim() || "",
       ancestry: ui.ancestry?.value.trim() || "",
       background: ui.background?.value.trim() || "",
@@ -1929,7 +1943,9 @@ function startEditorPage() {
   }
   function populateForm(sheet) {
     ui.name.value = sheet.name;
-    if (ui.level) ui.level.value = String(sheet.level);
+    const isNpc = sheet.type === "npc";
+    if (ui.type) { ui.type.checked = isNpc; ui.type.dispatchEvent(new Event("change")); }
+    if (ui.level) ui.level.value = sheet.level != null ? String(sheet.level) : "";
     if (ui.speed) ui.speed.value = String(sheet.speed);
     if (ui.className) ui.className.value = sheet.className;
     if (ui.ancestry) ui.ancestry.value = sheet.ancestry;
@@ -2081,6 +2097,13 @@ function startEditorPage() {
     }
     ui.level?.addEventListener("input", refreshDerivedStats);
     ui.level?.addEventListener("change", refreshDerivedStats);
+    const toggleLevelVisibility = () => {
+      const isNpc = Boolean(ui.type?.checked);
+      ui.levelRow?.classList.toggle("hidden", isNpc);
+      refreshDerivedStats();
+    };
+    ui.type?.addEventListener("change", toggleLevelVisibility);
+    ui.type?.addEventListener("input", toggleLevelVisibility);
     ui.addAttack?.addEventListener("click", () => {
       if (state.toolsDisabled) return;
       const count = ui.attacks.querySelectorAll(".action-editor-card").length;

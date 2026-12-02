@@ -35,7 +35,7 @@ extension loaded.
 
 ## At the table
 
-1. Right-click a token → **Add Statblock**. Fill in level, ability scores (modifiers and proficiency bonus are derived), speed, HP, AC and initiative bonus, choose whether players can see its numbers, then save.
+1. Right-click a token → **Add Statblock**. Choose **PC** (has level and proficiency bonus) or **NPC** (no level, no proficiency bonus). Fill in ability scores (modifiers are derived), speed, HP, AC and initiative bonus, choose whether players can see its numbers, then save.
 2. In the character editor, click **Add action**. Choose Attack, Healing, or
    Other / manual; enter a name, attack bonus if relevant, and build damage from
    dice and flat-bonus parts. Add special details in Notes—no action-line syntax
