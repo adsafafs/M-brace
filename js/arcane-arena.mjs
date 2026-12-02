@@ -50,6 +50,7 @@ const int = (v, fallback, min, max) => {
   const n = typeof v === "string" && !v.trim() ? NaN : Number(v);
   return Number.isFinite(n) ? clamp(Math.trunc(n), min, max) : fallback;
 };
+const isPlainObject = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 const warn = (...args) => console.warn("[ArcaneArena]", ...args);
 const getRole = async () => {
   try { return (await OBR?.player?.getRole?.()) ?? "PLAYER"; } catch { return "PLAYER"; }
@@ -139,12 +140,51 @@ export function formatMod(value) {
   return n >= 0 ? `+${n}` : String(n);
 }
 // ------------------------------- sheet model
+/** D&D 5e ability scores, in the classic sheet order. */
+export const ABILITIES = Object.freeze([
+  { key: "str", label: "STR", name: "Strength" },
+  { key: "dex", label: "DEX", name: "Dexterity" },
+  { key: "con", label: "CON", name: "Constitution" },
+  { key: "int", label: "INT", name: "Intelligence" },
+  { key: "wis", label: "WIS", name: "Wisdom" },
+  { key: "cha", label: "CHA", name: "Charisma" },
+]);
+export const ABILITY_KEYS = Object.freeze(ABILITIES.map((a) => a.key));
+export const abilityModifier = (score) => Math.floor((int(score, 10, 1, 30) - 10) / 2);
+export const proficiencyBonus = (level) => Math.floor((int(level, 1, 1, 20) - 1) / 4) + 2;
+export function defaultStats() {
+  return { str: 10, dex: 10, con: 10, int: 10, wis: 10, cha: 10 };
+}
+function normalizeStats(input) {
+  const src = isPlainObject(input) ? input : {};
+  const stats = {};
+  for (const key of ABILITY_KEYS) {
+    // Accept full names and short keys in any casing: { strength: 16 }, { STR: 16 }.
+    const label = ABILITIES.find((a) => a.key === key);
+    const raw = src[key] ?? src[key.toUpperCase()] ?? src[label.name] ?? src[label.name.toLowerCase()];
+    stats[key] = int(raw, 10, 1, 30);
+  }
+  return stats;
+}
+const shortText = (value, max = 40) => String(value ?? "").trim().replace(/\s+/g, " ").slice(0, max);
+/** Optional, user-facing character details. Empty strings are omitted from exports by the caller. */
+function normalizeTags(src) {
+  return {
+    level: int(src.level ?? src.characterLevel, 1, 1, 20),
+    className: shortText(src.className ?? src.class),
+    ancestry: shortText(src.ancestry ?? src.race ?? src.species),
+    background: shortText(src.background),
+    speed: int(src.speed ?? src.speedFt ?? src.movement, 30, 0, 120),
+  };
+}
 export function defaultSheet(name = "New Character") {
   return {
     version: 1,
     name: String(name || "New Character").slice(0, 48),
+    level: 1, className: "", ancestry: "", background: "", speed: 30,
     maxHp: 10, hp: 10, tempHp: 0, ac: 10,
-    initiativeBonus: 0, playersSeeStats: true, playersSeeHpBar: true, attacks: [],
+    initiativeBonus: 0, stats: defaultStats(),
+    playersSeeStats: true, playersSeeHpBar: true, attacks: [],
   };
 }
 function damagePart(v) {
@@ -200,22 +240,42 @@ export function normalizeSheet(input) {
   const attacksRaw = Array.isArray(src.attacks) ? src.attacks : Array.isArray(src.actions) ? src.actions : [];
   const vis = src.playersSeeStats ?? src.playersSeeHpBar;
   const playersSeeStats = typeof vis === "boolean" ? vis : String(src.sheetType || "").toLowerCase() !== "npc";
+  // Keep keys this version does not model (older sheets keep their data), but drop
+  // aliases consumed above so they are not duplicated under a second name.
+  // `abilities` is deliberately kept: older sheets stored scores under it, and
+  // `stats` is the canonical key from now on.
+  const legacy = { ...src };
+  for (const key of ["sheet", "character", "name", "characterName", "maxHp", "hpMax", "hitPoints", "hp",
+    "currentHp", "tempHp", "temp", "ac", "armorClass", "initiativeBonus", "initiative", "attacks", "actions",
+    "playersSeeStats", "playersSeeHpBar", "sheetType", "level", "characterLevel", "className", "class",
+    "ancestry", "race", "species", "background", "speed", "speedFt", "movement", "stats", "version"])
+    delete legacy[key];
   return {
     version: 1,
+    ...legacy,
     name: String(src.name ?? src.characterName ?? "Unnamed").slice(0, 48) || "Unnamed",
+    ...normalizeTags(src),
     maxHp, hp: Math.min(hpRaw, maxHp),
     tempHp: int(src.tempHp ?? src.temp, 0, 0, 999),
     ac: int(src.ac ?? src.armorClass, 10, 0, 60),
     initiativeBonus: int(src.initiativeBonus ?? src.initiative, 0, -20, 20),
+    stats: normalizeStats(src.stats ?? src.abilities),
     playersSeeStats, playersSeeHpBar: playersSeeStats,
     attacks: attacksRaw.map(normalizeAttack).filter(Boolean).slice(0, 32),
   };
 }
 export function exportSheetJson(sheet) {
   const s = normalizeSheet(sheet);
+  const tags = {};
+  if (s.className) tags.className = s.className;
+  if (s.ancestry) tags.ancestry = s.ancestry;
+  if (s.background) tags.background = s.background;
   return JSON.stringify({
-    version: 1, name: s.name, maxHp: s.maxHp, hp: s.hp, tempHp: s.tempHp,
-    ac: s.ac, initiativeBonus: s.initiativeBonus, playersSeeStats: s.playersSeeStats,
+    version: 1, name: s.name, level: s.level, ...tags, speed: s.speed,
+    maxHp: s.maxHp, hp: s.hp, tempHp: s.tempHp,
+    ac: s.ac, initiativeBonus: s.initiativeBonus,
+    stats: { ...s.stats },
+    playersSeeStats: s.playersSeeStats,
     attacks: s.attacks.map((a) => ({
       name: a.name, kind: a.kind, toHit: a.kind === "attack" ? a.toHit : null,
       damage: a.damage, ...(a.notes ? { notes: a.notes } : {}),
@@ -245,11 +305,17 @@ Schema:
 {
   "version": 1,
   "name": "string (max 48 chars)",
+  "level": 1,
+  "className": "Fighter",
+  "ancestry": "Human",
+  "background": "Soldier",
+  "speed": 30,
   "maxHp": 10,
   "hp": 10,
   "tempHp": 0,
   "ac": 10,
   "initiativeBonus": 0,
+  "stats": { "str": 10, "dex": 10, "con": 10, "int": 10, "wis": 10, "cha": 10 },
   "playersSeeStats": true,
   "attacks": [
     {
@@ -262,6 +328,8 @@ Schema:
   ]
 }
 Rules:
+- "level" is 1-20, "speed" is feet per round (0-120). "className", "ancestry", "background" are optional free text.
+- "stats" are the six ability scores (1-30). Modifiers and proficiency bonus are derived, never stored separately.
 - "playersSeeStats": true for PCs/allies, false for hidden enemy/NPC stats.
 - "attacks" (up to 32 items):
   - Use kind "attack" for attack rolls with integer "toHit", or "toHit": null for auto-hit (e.g., Magic Missile).
@@ -319,9 +387,10 @@ export function applyHealing(sheet, amount) {
   return sheet.hp - before;
 }
 const MUTABLE_FIELDS = new Set([
-  "name", "maxHp", "hp", "tempHp", "ac", "initiativeBonus", "playersSeeStats", "playersSeeHpBar", "attacks",
+  "name", "level", "className", "ancestry", "background", "speed",
+  "maxHp", "hp", "tempHp", "ac", "initiativeBonus", "stats",
+  "playersSeeStats", "playersSeeHpBar", "attacks",
 ]);
-const isPlainObject = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 /** Whitelist ops at every boundary (direct call + broadcast). Drops zero deltas. */
 export function sanitizeOps(ops) {
   if (!Array.isArray(ops)) return [];
@@ -337,10 +406,12 @@ export function sanitizeOps(ops) {
       const v = op.value;
       if (v === undefined || typeof v === "function") continue;
       if (op.field === "attacks") { if (Array.isArray(v)) out.push({ op: "set", field: "attacks", value: v }); }
-      else if (op.field === "name") { if (typeof v === "string" || typeof v === "number") out.push({ op: "set", field: "name", value: String(v) }); }
-      else if (op.field === "playersSeeStats" || op.field === "playersSeeHpBar") {
+      else if (["name", "className", "ancestry", "background"].includes(op.field)) {
+        if (typeof v === "string" || typeof v === "number") out.push({ op: "set", field: op.field, value: String(v) });
+      } else if (op.field === "playersSeeStats" || op.field === "playersSeeHpBar") {
         if (typeof v === "boolean") out.push({ op: "set", field: op.field, value: v });
-      } else if (typeof v === "number" || typeof v === "string") out.push({ op: "set", field: op.field, value: v });
+      } else if (op.field === "stats") { if (isPlainObject(v)) out.push({ op: "set", field: "stats", value: normalizeStats(v) }); }
+      else if (typeof v === "number" || typeof v === "string") out.push({ op: "set", field: op.field, value: v });
     }
   }
   return out;
@@ -625,6 +696,8 @@ export function buildOrder(items, role = "GM") {
         hp: sheet && !privateStats ? sheet.hp : null,
         maxHp: sheet && !privateStats ? sheet.maxHp : null,
         ac: sheet && !privateStats ? sheet.ac : null,
+        level: sheet && !privateStats ? sheet.level : null,
+        className: sheet && !privateStats ? sheet.className : "",
         hasSheet: Boolean(sheet), privateStats,
         hidden: i.visible === false,
       };
@@ -893,6 +966,7 @@ function startPanelPage() {
     connection: $("connection"), characterList: $("character-list"), selectionEmpty: $("selection-empty"), selectionCard: $("selection-card"),
     characterName: $("character-name"), characterMeta: $("character-meta"), damageSelf: $("damage-self"),
     healSelf: $("heal-self"), hpAmount: $("hp-amount"), characterStats: $("character-stats"),
+    characterAbilities: $("character-abilities"),
     attacks: $("attacks"), hpFill: $("hp-fill"), combatLog: $("combat-log"),
     turnRound: $("turn-round"), turnCurrent: $("turn-current"), startCombat: $("start-combat"),
     previousTurn: $("previous-turn"), nextTurn: $("next-turn"), endCombat: $("end-combat"),
@@ -953,7 +1027,7 @@ function startPanelPage() {
       const sheet = sheetFromItem(item);
       const privateStats = sheet && state.role !== "GM" && sheet.playersSeeStats === false;
       const meta = privateStats ? "Stats hidden"
-        : sheet ? `HP ${sheet.hp}/${sheet.maxHp} · AC ${sheet.ac}` : "No sheet";
+        : sheet ? `Lv ${sheet.level} · HP ${sheet.hp}/${sheet.maxHp} · AC ${sheet.ac}` : "No sheet";
       const button = el("button", `character-choice${item.id === selectedCharacterId ? " active" : ""}`);
       button.type = "button";
       button.setAttribute("aria-pressed", String(item.id === selectedCharacterId));
@@ -971,6 +1045,22 @@ function startPanelPage() {
     const r = sheet.hp / Math.max(1, sheet.maxHp);
     return sheet.hp <= 0 ? "Down" : r <= 0.25 ? "Critical" : r <= 0.5 ? "Bloodied" : r < 1 ? "Wounded" : "Healthy";
   };
+  /** Six ability cells with score and derived modifier (D&D 5e). */
+  function renderAbilityReadout(sheet) {
+    if (!ui.characterAbilities) return;
+    ui.characterAbilities.replaceChildren(...ABILITIES.map(({ key, label, name }) => {
+      const score = sheet.stats[key];
+      const mod = abilityModifier(score);
+      const cell = el("div", `ability-cell${mod < 0 ? " negative" : ""}`);
+      cell.title = `${name}: ${score} (${formatMod(mod)})`;
+      cell.append(
+        el("span", "ability-label", label),
+        el("strong", "ability-score", String(score)),
+        el("span", "ability-mod", formatMod(mod)),
+      );
+      return cell;
+    }));
+  }
   const attackDetail = (atk) => atk.kind === "manual"
     ? `Manual · ${atk.damage}${atk.notes ? ` · ${atk.notes}` : ""}`
     : atk.kind === "heal" ? `Heal · ${atk.damage}`
@@ -984,13 +1074,17 @@ function startPanelPage() {
     const isPrivate = Boolean(sheet && state.role !== "GM" && sheet.playersSeeStats === false);
     const locked = !sheet || isPrivate;
     if (ui.characterName) ui.characterName.textContent = tokenName(state.token, sheet);
+    const tags = sheet ? [sheet.className, sheet.ancestry, sheet.background].filter(Boolean).join(" · ") : "";
     if (ui.characterMeta) ui.characterMeta.textContent = !sheet
       ? "No statblock yet — edit this token to add one."
-      : isPrivate ? "This statblock is private." : "Token statblock";
+      : isPrivate ? "This statblock is private."
+      : [`Level ${sheet.level}`, tags || null, "Token statblock"].filter(Boolean).join(" · ");
     if (ui.damageSelf) ui.damageSelf.disabled = locked;
     if (ui.healSelf) ui.healSelf.disabled = locked;
     if (ui.hpAmount) ui.hpAmount.disabled = locked;
     ui.characterStats?.replaceChildren();
+    ui.characterAbilities?.replaceChildren();
+    ui.characterAbilities?.classList.add("hidden");
     ui.attacks?.replaceChildren();
     if (!sheet) {
       if (ui.hpFill) ui.hpFill.style.width = "0%";
@@ -1004,10 +1098,15 @@ function startPanelPage() {
       return;
     }
     ui.characterStats?.append(
+      el("span", "stat", `Level ${sheet.level}`),
       el("span", "stat", `HP ${sheet.hp}/${sheet.maxHp}${sheet.tempHp ? ` +${sheet.tempHp} temp` : ""}`),
       el("span", "stat", `AC ${sheet.ac}`),
-      el("span", "stat", `INIT ${formatMod(sheet.initiativeBonus)}`)
+      el("span", "stat", `INIT ${formatMod(sheet.initiativeBonus)}`),
+      el("span", "stat", `PROF ${formatMod(proficiencyBonus(sheet.level))}`),
+      el("span", "stat", `SPD ${sheet.speed} ft`)
     );
+    renderAbilityReadout(sheet);
+    ui.characterAbilities?.classList.remove("hidden");
     if (ui.hpFill) {
       const pct = clamp((sheet.hp / Math.max(1, sheet.maxHp)) * 100, 0, 100);
       ui.hpFill.style.width = `${pct}%`;
@@ -1067,7 +1166,7 @@ function startPanelPage() {
       copy.append(
         el("strong", "library-name", entry.sheet.name),
         el("span", "library-meta",
-          `HP ${entry.sheet.maxHp} · AC ${entry.sheet.ac} · INIT ${formatMod(entry.sheet.initiativeBonus)} · ${n} action${n === 1 ? "" : "s"}`),
+          `Lv ${entry.sheet.level}${entry.sheet.className ? ` ${entry.sheet.className}` : ""} · HP ${entry.sheet.maxHp} · AC ${entry.sheet.ac} · INIT ${formatMod(entry.sheet.initiativeBonus)} · ${n} action${n === 1 ? "" : "s"}`),
       );
       row.append(copy);
       const actions = el("div", "library-actions");
@@ -1475,10 +1574,17 @@ function startEditorPage() {
   const ui = {
     name: $("sheet-name"), hp: $("sheet-hp"), maxHp: $("sheet-max-hp"), tempHp: $("sheet-temp-hp"),
     ac: $("sheet-ac"), initiative: $("sheet-initiative"), public: $("sheet-public"),
+    level: $("sheet-level"), speed: $("sheet-speed"), className: $("sheet-class"),
+    ancestry: $("sheet-ancestry"), background: $("sheet-background"),
+    stats: Object.fromEntries(ABILITY_KEYS.map((key) => [key, $(`stat-${key}`)])),
+    statMods: Object.fromEntries(ABILITY_KEYS.map((key) => [key, $(`mod-${key}`)])),
+    proficiency: $("proficiency-badge"),
     attacks: $("sheet-attacks"), addAttack: $("add-action"), save: $("save-sheet"), remove: $("remove-sheet"),
     close: $("close-editor"), status: $("editor-status"),
   };
-  const controlEls = [ui.name, ui.hp, ui.maxHp, ui.tempHp, ui.ac, ui.initiative, ui.public, ui.attacks, ui.addAttack, ui.save, ui.remove].filter(Boolean);
+  const controlEls = [ui.name, ui.hp, ui.maxHp, ui.tempHp, ui.ac, ui.initiative, ui.level, ui.speed,
+    ui.className, ui.ancestry, ui.background, ...Object.values(ui.stats), ui.public,
+    ui.attacks, ui.addAttack, ui.save, ui.remove].filter(Boolean);
   const state = { originalSheet: null, hadSheet: false, toolsDisabled: false, saving: false, nextActionId: 1 };
   let jsonTools = null, jsonMounted = false;
   const setStatus = (msg, type = "") => { if (!ui.status) return; ui.status.textContent = msg; ui.status.className = `status ${type}`; };
@@ -1494,6 +1600,27 @@ function startEditorPage() {
     if (!raw) return fallback;
     if (!/^-?\d+$/.test(raw)) throw new Error(`${label} must be a whole number.`);
     return clamp(Number.parseInt(raw, 10), min, max);
+  }
+  /** Live-derived sheet numbers: ability modifiers and level-based proficiency. */
+  function peekInt(input, fallback, min, max) {
+    const raw = input?.value?.trim() ?? "";
+    return /^-?\d+$/.test(raw) ? clamp(Number.parseInt(raw, 10), min, max) : fallback;
+  }
+  function refreshDerivedStats() {
+    for (const key of ABILITY_KEYS) {
+      const input = ui.stats[key];
+      if (!input) continue;
+      const mod = abilityModifier(peekInt(input, 10, 1, 30));
+      const out = ui.statMods[key];
+      if (!out) continue;
+      out.textContent = formatMod(mod);
+      out.classList.toggle("negative", mod < 0);
+    }
+    if (ui.proficiency) {
+      const level = peekInt(ui.level, 1, 1, 20);
+      ui.proficiency.textContent = `Prof ${formatMod(proficiencyBonus(level))}`;
+      ui.proficiency.title = `Proficiency bonus ${formatMod(proficiencyBonus(level))} at level ${level}`;
+    }
   }
   function makeActionSelect(options, value, className = "") {
     const select = el("select", className);
@@ -1643,20 +1770,41 @@ function startEditorPage() {
     if (!name) throw new Error("Enter a name for this token.");
     const maxHp = readNum(ui.maxHp, "Max HP", 10, 1, 9999);
     const pub = ui.public.checked;
+    const stats = {};
+    for (const key of ABILITY_KEYS) {
+      stats[key] = readNum(ui.stats[key], `${key.toUpperCase()} score`, 10, 1, 30);
+    }
     return normalizeSheet({
-      name, hp: readNum(ui.hp, "Current HP", maxHp, 0, 9999), maxHp,
+      name,
+      level: readNum(ui.level, "Level", 1, 1, 20),
+      className: ui.className?.value.trim() || "",
+      ancestry: ui.ancestry?.value.trim() || "",
+      background: ui.background?.value.trim() || "",
+      speed: readNum(ui.speed, "Speed", 30, 0, 120),
+      hp: readNum(ui.hp, "Current HP", maxHp, 0, 9999), maxHp,
       tempHp: readNum(ui.tempHp, "Temp HP", 0, 0, 999),
       ac: readNum(ui.ac, "AC", 10, 0, 60),
       initiativeBonus: readNum(ui.initiative, "Initiative bonus", 0, -20, 20),
+      stats,
       playersSeeStats: pub, playersSeeHpBar: pub,
       attacks: readActionEditor(),
     });
   }
   function populateForm(sheet) {
-    ui.name.value = sheet.name; ui.hp.value = String(sheet.hp); ui.maxHp.value = String(sheet.maxHp);
+    ui.name.value = sheet.name;
+    if (ui.level) ui.level.value = String(sheet.level);
+    if (ui.speed) ui.speed.value = String(sheet.speed);
+    if (ui.className) ui.className.value = sheet.className;
+    if (ui.ancestry) ui.ancestry.value = sheet.ancestry;
+    if (ui.background) ui.background.value = sheet.background;
+    for (const key of ABILITY_KEYS) {
+      if (ui.stats[key]) ui.stats[key].value = String(sheet.stats[key]);
+    }
+    ui.hp.value = String(sheet.hp); ui.maxHp.value = String(sheet.maxHp);
     ui.tempHp.value = String(sheet.tempHp); ui.ac.value = String(sheet.ac);
     ui.initiative.value = String(sheet.initiativeBonus);
     ui.public.checked = sheet.playersSeeStats !== false;
+    refreshDerivedStats();
     renderActionEditor(sheet.attacks);
     document.title = `${sheet.name} — Statblock`;
   }
@@ -1753,8 +1901,12 @@ function startEditorPage() {
       if (!state.hadSheet || !state.originalSheet) ops = [{ op: "replace", sheet }];
       else {
         ops = [];
-        for (const f of ["name", "maxHp", "hp", "tempHp", "ac", "initiativeBonus", "playersSeeStats", "playersSeeHpBar"]) {
+        for (const f of ["name", "level", "className", "ancestry", "background", "speed",
+          "maxHp", "hp", "tempHp", "ac", "initiativeBonus", "playersSeeStats", "playersSeeHpBar"]) {
           if (sheet[f] !== state.originalSheet[f]) ops.push({ op: "set", field: f, value: sheet[f] });
+        }
+        if (ABILITY_KEYS.some((key) => sheet.stats[key] !== state.originalSheet.stats[key])) {
+          ops.push({ op: "set", field: "stats", value: sheet.stats });
         }
         if (formatActionLines(sheet.attacks) !== formatActionLines(state.originalSheet.attacks)) {
           ops.push({ op: "set", field: "attacks", value: sheet.attacks });
@@ -1786,6 +1938,12 @@ function startEditorPage() {
   let domWired = false;
   if (!domWired) {
     domWired = true;
+    for (const key of ABILITY_KEYS) {
+      ui.stats[key]?.addEventListener("input", refreshDerivedStats);
+      ui.stats[key]?.addEventListener("change", refreshDerivedStats);
+    }
+    ui.level?.addEventListener("input", refreshDerivedStats);
+    ui.level?.addEventListener("change", refreshDerivedStats);
     ui.addAttack?.addEventListener("click", () => {
       if (state.toolsDisabled) return;
       const count = ui.attacks.querySelectorAll(".action-editor-card").length;

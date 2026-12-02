@@ -6,11 +6,17 @@ uses one action per line; the equivalent data shape is:
 ```json
 {
   "name": "Thorin Oakenshield",
+  "level": 5,
+  "className": "Fighter",
+  "ancestry": "Mountain Dwarf",
+  "background": "Soldier",
+  "speed": 25,
   "hp": 44,
   "maxHp": 44,
   "tempHp": 0,
   "ac": 18,
   "initiativeBonus": 2,
+  "stats": { "str": 18, "dex": 14, "con": 16, "int": 10, "wis": 12, "cha": 8 },
   "playersSeeStats": true,
   "attacks": [
     { "name": "Greatsword", "kind": "attack", "toHit": 5, "damage": "2d6+3" },
@@ -43,12 +49,21 @@ are rolled once. Damage types and ranges are deliberately not modeled.
 | Field | Meaning |
 | --- | --- |
 | `name` | Name shown in the panel and turn order. |
+| `level` | Character level, 1-20. Drives the derived proficiency bonus (`+2` at 1-4, up to `+6` at 17-20). |
+| `className`, `ancestry`, `background` | Optional free-text tags (max 40 chars) shown in the panel; omitted from exports when empty. |
+| `speed` | Movement in feet per round, 0-120. |
+| `stats` | The six ability scores, `str`, `dex`, `con`, `int`, `wis`, `cha`, each 1-30. Defaults to 10. |
 | `hp`, `maxHp` | Current and maximum hit points. Current HP is clamped to max HP. |
 | `tempHp` | Temporary HP. Damage consumes this first. |
 | `ac` | Armor Class used for attack rolls. |
 | `initiativeBonus` | Added to the d20 when the token is added to initiative. |
 | `playersSeeStats` | When false, non-GM clients see only a coarse health label in the addon UI, not HP, AC, or actions. |
 | `attacks` | Up to 32 actions. `kind` is `attack`, `heal`, or `manual`. |
+
+Ability modifiers are derived, never stored: `floor((score - 10) / 2)` (`18 -> +4`,
+`8 -> -1`). The editor shows them live and also shows the level's proficiency
+bonus. Ability scores accept full names or short keys in JSON (`Strength`,
+`STR`, `str`); older sheets using an `abilities` object are read the same way.
 
 ## Library entries
 

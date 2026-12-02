@@ -1,11 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  ABILITIES,
+  ABILITY_KEYS,
   INITIATIVE_KEY,
   LIBRARY_KEY,
   MAX_LIBRARY_ENTRIES,
   SHEET_KEY,
   TURN_KEY,
+  abilityModifier,
   advance,
   applyDamage,
   applyHealing,
@@ -16,6 +19,7 @@ import {
   characterSwitchCancelsTargeting,
   chooseCharacterId,
   expandBounds,
+  exportSheetJson,
   findLibraryEntry,
   formatActionLines,
   formatDamageParts,
@@ -28,9 +32,11 @@ import {
   parseDice,
   parseSheetJson,
   pickFromSelection,
+  proficiencyBonus,
   readTurn,
   removeLibraryEntry,
   rollDamage,
+  sanitizeOps,
   sheetForToken,
   shouldFocusTurn,
   upsertLibraryEntry,
@@ -411,4 +417,83 @@ test("library upserts by id or name, removes, normalizes junk, and refuses to ov
   // JSON pasted into the library (same format as the editor export) becomes an entry.
   const fromJson = upsertLibraryEntry(null, parseSheetJson('{"name":"Orc","maxHp":12,"hp":3,"ac":13}'), { newId });
   assert.deepEqual([fromJson.entry.sheet.name, fromJson.entry.sheet.hp], ["Orc", 12]);
+});
+
+test("ability scores, modifiers, and proficiency bonus follow 5e rules", () => {
+  const sheet = normalizeSheet({
+    name: "Aelar",
+    level: 5,
+    className: "Wizard",
+    ancestry: "Elf",
+    background: "Sage",
+    speed: 35,
+    stats: { str: 8, dex: 16, con: 14, int: 18, wis: 12, cha: 10 },
+  });
+  assert.equal(sheet.level, 5);
+  assert.deepEqual([sheet.className, sheet.ancestry, sheet.background, sheet.speed], ["Wizard", "Elf", "Sage", 35]);
+  assert.deepEqual(sheet.stats, { str: 8, dex: 16, con: 14, int: 18, wis: 12, cha: 10 });
+  assert.deepEqual(ABILITY_KEYS.map((key) => [key, abilityModifier(sheet.stats[key])]), [
+    ["str", -1], ["dex", 3], ["con", 2], ["int", 4], ["wis", 1], ["cha", 0],
+  ]);
+  assert.deepEqual([1, 4, 5, 8, 9, 12, 13, 16, 17, 20].map(proficiencyBonus),
+    [2, 2, 3, 3, 4, 4, 5, 5, 6, 6]);
+  // Scores, level and speed are clamped to sane sheet ranges.
+  const wild = normalizeSheet({ level: 99, speed: 999, stats: { str: 0, dex: 99 } });
+  assert.deepEqual([wild.level, wild.speed, wild.stats.str, wild.stats.dex], [20, 120, 1, 30]);
+  assert.deepEqual(normalizeSheet({}).stats, { str: 10, dex: 10, con: 10, int: 10, wis: 10, cha: 10 });
+});
+
+test("ability scores accept common aliases and old sheets keep their data", () => {
+  const fromNames = normalizeSheet({ abilities: { Strength: 15, DEX: 14, constitution: 13 } });
+  assert.deepEqual(fromNames.stats, { str: 15, dex: 14, con: 13, int: 10, wis: 10, cha: 10 });
+  // Legacy `abilities` survives when a newer `stats` key exists alongside it.
+  const legacy = normalizeSheet({ stats: { str: 12 }, abilities: { str: 9, dex: 16 } });
+  assert.deepEqual(legacy.stats, { str: 12, dex: 10, con: 10, int: 10, wis: 10, cha: 10 });
+  assert.deepEqual(legacy.abilities, { str: 9, dex: 16 });
+});
+
+test("level, class, and stats can be changed through sheet ops", () => {
+  const current = normalizeSheet({ name: "Aelar", level: 3, stats: { int: 16 } });
+  const updated = applySheetOps(current, [
+    { op: "set", field: "level", value: 7 },
+    { op: "set", field: "className", value: "Wizard" },
+    { op: "set", field: "stats", value: { int: 18, dex: 14 } },
+    { op: "set", field: "speed", value: 30 },
+  ]);
+  assert.deepEqual([updated.level, updated.className, updated.speed], [7, "Wizard", 30]);
+  assert.deepEqual(updated.stats, { str: 10, dex: 14, con: 10, int: 18, wis: 10, cha: 10 });
+  // Malformed stats ops are dropped at the boundary.
+  assert.deepEqual(sanitizeOps([{ op: "set", field: "stats", value: "nope" }]), []);
+  assert.deepEqual(sanitizeOps([{ op: "set", field: "stats", value: { int: 99 } }]), [
+    { op: "set", field: "stats", value: { str: 10, dex: 10, con: 10, int: 30, wis: 10, cha: 10 } },
+  ]);
+});
+
+test("sheet JSON export includes level, tags, speed, and stats", () => {
+  const sheet = normalizeSheet({
+    name: "Aelar", level: 4, className: "Wizard", ancestry: "Elf", speed: 35,
+    stats: { int: 18, dex: 14 }, maxHp: 24, hp: 20,
+  });
+  const exported = JSON.parse(exportSheetJson(sheet));
+  assert.deepEqual(
+    [exported.level, exported.className, exported.ancestry, exported.speed, exported.stats.int, exported.stats.dex],
+    [4, "Wizard", "Elf", 35, 18, 14],
+  );
+  assert.deepEqual(parseSheetJson(JSON.stringify(exported)).stats, sheet.stats);
+  assert.deepEqual(buildOrder([
+    { id: "pc", type: "IMAGE", metadata: { [INITIATIVE_KEY]: { initiative: 12 }, [SHEET_KEY]: exported } },
+  ], "GM")[0].level, 4);
+});
+
+test("library keeps stats and tags, and applying preserves them under the token name", () => {
+  const entry = librarySheet({
+    name: "Goblin Shaman", level: 3, className: "Druid", ancestry: "Goblin",
+    speed: 30, maxHp: 18, hp: 5, tempHp: 4, stats: { wis: 16, dex: 14 }, attacks: [],
+  });
+  const applied = sheetForToken(entry, { name: "Shaman 2" });
+  assert.deepEqual(
+    [applied.name, applied.level, applied.className, applied.ancestry, applied.stats.wis, applied.stats.dex],
+    ["Shaman 2", 3, "Druid", "Goblin", 16, 14],
+  );
+  assert.deepEqual([applied.hp, applied.maxHp, applied.tempHp], [18, 18, 0]);
 });

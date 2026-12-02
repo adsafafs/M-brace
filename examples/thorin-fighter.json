@@ -1,10 +1,23 @@
 {
   "name": "Thorin Oakenshield",
-  "hp": 44,
+  "level": 5,
+  "className": "Fighter",
+  "ancestry": "Mountain Dwarf",
+  "background": "Soldier",
+  "speed": 25,
   "maxHp": 44,
+  "hp": 44,
   "tempHp": 0,
   "ac": 18,
   "initiativeBonus": 2,
+  "stats": {
+    "str": 18,
+    "dex": 14,
+    "con": 16,
+    "int": 10,
+    "wis": 12,
+    "cha": 8
+  },
   "playersSeeStats": true,
   "attacks": [
     {
