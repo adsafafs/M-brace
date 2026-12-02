@@ -56,6 +56,15 @@ extension does not create persisted shared map overlays, run background interval
 external libraries, or require an application build step. The only vendor file
 is the Owlbear SDK.
 
+Target selection is per-attacker and lives only in the panel: clicking an
+action stores the pending attack locally, the next single-token map click is
+its target, and nothing about it is written to the scene. The prompt is
+dropped by **Cancel**, by choosing a different character in the list, or by the
+attacker's token leaving the scene — every change of the active character goes
+through one function (`rememberCharacter`, guarded by the pure
+`characterSwitchCancelsTargeting`), so a prompt can never outlive the attacker
+it was started from. Re-choosing the same character keeps it.
+
 Resolved actions also flash a short-lived ring under the target (see the
 **attack vfx** section): a `CIRCLE` shape on the `DRAWING` layer — so it sits
 under the token — driven by `OBR.interaction.startItemInteraction`, which

@@ -44,7 +44,8 @@ extension loaded.
    **Add to Initiative**), then the GM presses **Start**.
 4. In the Characters tab, choose an attacker and click an action, then click its
    target on the map. If the target has no sheet, enter its AC; its HP must be
-   tracked manually.
+   tracked manually. Choosing a different character (or pressing **Cancel**)
+   abandons the target selection.
 5. To reuse a statblock, open the **Library** tab: **Save current character**
    (or paste JSON under **Add from JSON**). Select one or more tokens on the
    map and click **Apply** next to an entry — each token gets that sheet at

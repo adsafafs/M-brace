@@ -586,6 +586,15 @@ export function pickFromSelection(selectedIds, previousKey, { characterIds = [],
   const id = selectedIds[0];
   return { id: characterIds.includes(id) ? id : null, key };
 }
+/**
+ * Switching the active character to a *different* one abandons any target
+ * selection in progress — an action waiting for a target, or for the target's
+ * AC — because that prompt was started from the previous attacker. Re-choosing
+ * the same character, or any change while nothing is pending, leaves it alone.
+ */
+export function characterSwitchCancelsTargeting(nextId, previousId, targeting) {
+  return Boolean(targeting) && nextId !== previousId;
+}
 export function shouldFocusTurn(previous, next) {
   return Boolean(next?.active && next.currentId
     && (!previous?.active || previous.currentId !== next.currentId));
@@ -899,8 +908,17 @@ function startPanelPage() {
   try { selectedCharacterId = localStorage.getItem(LAST_CHARACTER_KEY); } catch {}
   const state = { role: "PLAYER", token: null, characters: [], order: [], turn: { ...EMPTY_TURN }, library: normalizeLibrary(null),
     pendingAttack: null, pendingTarget: null, deferredTurnRender: false, selectionKey: null };
-  /** Remembers the Characters-tab selection across panel reloads. */
+  /**
+   * Remembers the Characters-tab selection across panel reloads. Every way the
+   * active character changes (list click, map click, the previous token leaving
+   * the scene) goes through here, so this is also where a pending target
+   * selection is dropped when the attacker changes.
+   */
   function rememberCharacter(id) {
+    if (characterSwitchCancelsTargeting(id, selectedCharacterId, state.pendingAttack || state.pendingTarget)) {
+      cancelTargeting();
+      setLog("Target selection cancelled: character changed.");
+    }
     selectedCharacterId = id;
     try {
       if (id) localStorage.setItem(LAST_CHARACTER_KEY, id);
