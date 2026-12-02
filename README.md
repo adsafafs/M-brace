@@ -12,6 +12,7 @@ shared map overlays, background polling or a build system.
 - Show a small HP bar under each token that has a sheet, with current/max in the middle; it follows Owlbear's own label styling and players only see it for public sheets.
 - Keep a personal **Library** of reusable statblocks: save the current character or paste JSON, edit entries later, then apply one to any selected tokens at full health.
 - Roll an attack against a target's AC, apply damage, or apply healing.
+- Flash a brief ring under the target of every resolved action — red for a hit (larger on a crit), grey for a miss, green for healing — shown on every screen through Owlbear's interaction API; nothing is written to the scene.
 - Add selected tokens to initiative and advance the turn order.
 - Store sheet data on the token, so it travels with the scene.
 
