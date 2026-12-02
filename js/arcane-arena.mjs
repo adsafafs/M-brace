@@ -678,13 +678,28 @@ export function sheetForToken(sheet, token) {
   const name = String(token?.name || token?.text?.plainText || "").trim() || base.name;
   return normalizeSheet({ ...base, name });
 }
+/** Persist the library to localStorage so it survives page reloads even when
+ *  Owlbear's player-metadata backend doesn't retain data across sessions. */
+function storageLibraryKey() { return `${ID}/library-storage`; }
 async function loadLibrary() {
-  try { return normalizeLibrary((await OBR?.player?.getMetadata?.())?.[LIBRARY_KEY]); }
-  catch { return normalizeLibrary(null); }
+  // localStorage first — reliable per-browser persistence across reloads.
+  try {
+    const raw = localStorage.getItem(storageLibraryKey());
+    if (raw) return normalizeLibrary(JSON.parse(raw));
+  } catch {}
+  // Owlbear player metadata next — cross-device sync when available.
+  try {
+    const meta = await OBR?.player?.getMetadata?.();
+    if (meta?.[LIBRARY_KEY]) return normalizeLibrary(meta[LIBRARY_KEY]);
+  } catch {}
+  return normalizeLibrary(null);
 }
 async function storeLibrary(library) {
   const clean = normalizeLibrary(library);
-  await OBR.player.setMetadata({ [LIBRARY_KEY]: clean });
+  // Reliable per-browser copy.
+  try { localStorage.setItem(storageLibraryKey(), JSON.stringify(clean)); } catch {}
+  // Cross-device copy via Owlbear's backend (best effort).
+  try { await OBR.player.setMetadata({ [LIBRARY_KEY]: clean }); } catch {}
   return clean;
 }
 /** Tell this user's other extension pages (panel, editor) that the library changed. */
