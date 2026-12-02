@@ -14,12 +14,14 @@
 let OBR = null;
 let isImage = (item) => item?.type === "IMAGE";
 let buildShape = null;
+let buildText = null;
 if (typeof window !== "undefined") {
   try {
     const sdk = await import("./vendor/obr-sdk.mjs");
     OBR = sdk.default ?? sdk ?? null;
     if (typeof sdk.isImage === "function") isImage = sdk.isImage;
     if (typeof sdk.buildShape === "function") buildShape = sdk.buildShape;
+    if (typeof sdk.buildText === "function") buildText = sdk.buildText;
     if (!OBR) console.warn("[ArcaneArena] SDK loaded but no default export");
   } catch (err) {
     console.error("[ArcaneArena] Failed to load Owlbear SDK", err);
@@ -1462,7 +1464,27 @@ function startEditorPage() {
   });
 }
 // ------------------------------- token health bars & persistent background page
-function healthBarSpecs(item, sheet, sceneDpi = 150) {
+/**
+ * Look of the map HP bar. It borrows Owlbear's own label chrome — the slate
+ * label surface, Roboto, a soft light edge — so the bar reads as native UI
+ * rather than a pasted-on rectangle. The bar is three stacked attachments:
+ * track, inset fill, and a centred "current/max" label.
+ */
+const HP_BAR_STYLE = Object.freeze({
+  fontFamily: "Roboto", fontWeight: 500, lineHeight: 1.2, padding: 0,
+  trackColor: "#3d4051", trackOpacity: 0.86,
+  edgeColor: "#ffffff", edgeOpacity: 0.14, edgeWidth: 1,
+  inset: 2,
+  textColor: "#ffffff", textOpacity: 0.96,
+  textOutlineColor: "#000000", textOutlineOpacity: 0.5, textOutlineWidth: 2,
+});
+const HP_FILL_COLORS = Object.freeze({ low: "#e5584f", hurt: "#f0a44a", fine: "#54c17b" });
+/** Text-style keys mirrored on a text spec so sameBar() can compare them. */
+const TEXT_STYLE_KEYS = Object.freeze([
+  "fontFamily", "fontWeight", "fontSize", "lineHeight", "padding", "textAlign", "textAlignVertical",
+  "fillColor", "fillOpacity", "strokeColor", "strokeOpacity", "strokeWidth",
+]);
+export function healthBarSpecs(item, sheet, sceneDpi = 150) {
   const imgW = item.image?.width || sceneDpi;
   const imgH = item.image?.height || sceneDpi;
   const itemDpi = item.grid?.dpi || sceneDpi;
@@ -1473,41 +1495,78 @@ function healthBarSpecs(item, sheet, sceneDpi = 150) {
   const tokenW = (imgW / itemDpi) * sceneDpi * scaleX;
   const centerX = item.position.x + ((imgW / 2 - offX) / itemDpi) * sceneDpi * (item.scale?.x ?? 1);
   const bottomY = item.position.y + ((imgH - offY) / itemDpi) * sceneDpi * scaleY;
-  const width = clamp(tokenW * 0.8, 36, 240);
-  const height = clamp(sceneDpi * 0.08, 8, 14);
+  const width = clamp(tokenW * 0.8, 60, 240);
+  const height = clamp(sceneDpi * 0.1, 12, 18);
   const x = centerX - width / 2, y = bottomY + 4;
   const ratio = clamp(sheet.hp / Math.max(1, sheet.maxHp), 0, 1);
-  const fillW = Math.max(1, Math.round(width * ratio));
-  const fillColor = ratio <= 0.25 ? "#e05252" : ratio <= 0.5 ? "#f28b45" : "#3fa66b";
+  const { inset } = HP_BAR_STYLE;
+  const fillW = Math.max(1, Math.round(Math.max(1, width - inset * 2) * ratio));
+  const fillColor = ratio <= 0.25 ? HP_FILL_COLORS.low : ratio <= 0.5 ? HP_FILL_COLORS.hurt : HP_FILL_COLORS.fine;
   const visible = item.visible !== false;
+  const common = { tokenId: item.id, height, visible };
   return [
-    { id: `${item.id}-hp-bg`, tokenId: item.id, part: "bg", x, y, width, height,
-      fillColor: "#11161d", fillOpacity: 0.78, strokeColor: "#000000", strokeOpacity: 0.9,
-      strokeWidth: 2, zIndex: 1, visible },
-    { id: `${item.id}-hp-fill`, tokenId: item.id, part: "fill", x, y, width: fillW, height,
-      fillColor, fillOpacity: ratio > 0 ? 0.95 : 0, strokeColor: "#000000", strokeOpacity: 0,
-      strokeWidth: 0, zIndex: 2, visible },
+    { ...common, id: `${item.id}-hp-bg`, kind: "shape", part: "bg", x, y, width,
+      fillColor: HP_BAR_STYLE.trackColor, fillOpacity: HP_BAR_STYLE.trackOpacity,
+      strokeColor: HP_BAR_STYLE.edgeColor, strokeOpacity: HP_BAR_STYLE.edgeOpacity,
+      strokeWidth: HP_BAR_STYLE.edgeWidth, zIndex: 1 },
+    { ...common, id: `${item.id}-hp-fill`, kind: "shape", part: "fill",
+      x: x + inset, y: y + inset, width: fillW, height: height - inset * 2,
+      fillColor, fillOpacity: ratio > 0 ? 1 : 0,
+      strokeColor: "#000000", strokeOpacity: 0, strokeWidth: 0, zIndex: 2 },
+    { ...common, id: `${item.id}-hp-text`, kind: "text", part: "text", x, y, width,
+      plainText: `${sheet.hp}/${sheet.maxHp}`, zIndex: 3,
+      fontFamily: HP_BAR_STYLE.fontFamily, fontWeight: HP_BAR_STYLE.fontWeight,
+      fontSize: clamp(Math.round(height * 0.72), 9, 13),
+      lineHeight: HP_BAR_STYLE.lineHeight, padding: HP_BAR_STYLE.padding,
+      textAlign: "CENTER", textAlignVertical: "MIDDLE",
+      fillColor: HP_BAR_STYLE.textColor, fillOpacity: HP_BAR_STYLE.textOpacity,
+      strokeColor: HP_BAR_STYLE.textOutlineColor, strokeOpacity: HP_BAR_STYLE.textOutlineOpacity,
+      strokeWidth: HP_BAR_STYLE.textOutlineWidth },
   ];
 }
-function makeBarShape(spec) {
-  if (!buildShape) return null;
-  return buildShape()
-    .id(spec.id).shapeType("RECTANGLE").position({ x: spec.x, y: spec.y })
-    .width(spec.width).height(spec.height)
+/** Turn a bar spec into an Owlbear item: a rectangle for shapes, a fixed-box PLAIN text for the label. */
+function makeBarItem(spec) {
+  const attach = (builder) => builder
+    .id(spec.id).position({ x: spec.x, y: spec.y })
     .fillColor(spec.fillColor).fillOpacity(spec.fillOpacity)
     .strokeColor(spec.strokeColor).strokeOpacity(spec.strokeOpacity).strokeWidth(spec.strokeWidth)
     .layer("ATTACHMENT").zIndex(spec.zIndex).attachedTo(spec.tokenId)
     .disableAttachmentBehavior(["ROTATION", "COPY"]).locked(true).disableHit(true)
-    .visible(spec.visible).metadata({ [OVERLAY_KEY]: { tokenId: spec.tokenId, part: spec.part } }).build();
+    .visible(spec.visible).metadata({ [OVERLAY_KEY]: { tokenId: spec.tokenId, part: spec.part } });
+  if (spec.kind === "text") {
+    if (!buildText) return null;
+    // Text items anchor at their top-left and size to width/height, so the box
+    // spans the whole bar and the label lands exactly over its middle.
+    return attach(buildText())
+      .name("HP text").textType("PLAIN").plainText(spec.plainText)
+      .richText([{ type: "paragraph", children: [{ text: spec.plainText }] }])
+      .width(spec.width).height(spec.height)
+      .fontFamily(spec.fontFamily).fontWeight(spec.fontWeight).fontSize(spec.fontSize)
+      .textAlign(spec.textAlign).textAlignVertical(spec.textAlignVertical)
+      .lineHeight(spec.lineHeight).padding(spec.padding)
+      .build();
+  }
+  if (!buildShape) return null;
+  return attach(buildShape())
+    .name(spec.part === "fill" ? "HP fill" : "HP bar").shapeType("RECTANGLE").width(spec.width).height(spec.height)
+    .build();
 }
-const sameBar = (item, spec) =>
-  Math.abs((item.position?.x ?? 0) - spec.x) < 0.5 &&
-  Math.abs((item.position?.y ?? 0) - spec.y) < 0.5 &&
-  Math.abs((item.width ?? 0) - spec.width) < 0.5 &&
-  Math.abs((item.height ?? 0) - spec.height) < 0.5 &&
-  item.style?.fillColor === spec.fillColor &&
-  item.style?.fillOpacity === spec.fillOpacity &&
-  item.visible === spec.visible;
+const near = (a, b) => Math.abs((a ?? 0) - b) < 0.5;
+function sameBar(item, spec) {
+  if (item.visible !== spec.visible || !near(item.position?.x, spec.x) || !near(item.position?.y, spec.y)) return false;
+  if (spec.kind === "text") {
+    const t = item.text;
+    return Boolean(t) && t.type === "PLAIN" && t.plainText === spec.plainText
+      && near(t.width, spec.width) && near(t.height, spec.height)
+      && TEXT_STYLE_KEYS.every((k) => t.style?.[k] === spec[k]);
+  }
+  return near(item.width, spec.width) && near(item.height, spec.height)
+    && item.style?.fillColor === spec.fillColor
+    && item.style?.fillOpacity === spec.fillOpacity
+    && item.style?.strokeColor === spec.strokeColor
+    && item.style?.strokeOpacity === spec.strokeOpacity
+    && item.style?.strokeWidth === spec.strokeWidth;
+}
 function startBackgroundPage() {
   const state = { role: "PLAYER" };
   let syncingBars = false, resyncBars = false;
@@ -1527,7 +1586,7 @@ function startBackgroundPage() {
     if (messages[ev.outcome]) notify(messages[ev.outcome], ev.outcome === "crit" || ev.outcome === "heal" ? "SUCCESS" : "INFO");
   }
   async function renderHealthBars() {
-    if (!buildShape || !(await OBR.scene.isReady().catch(() => false))) return;
+    if (!buildShape || !buildText || !(await OBR.scene.isReady().catch(() => false))) return;
     const [items, localItems, dpi] = await Promise.all([
       OBR.scene.items.getItems(() => true),
       OBR.scene.local.getItems((i) => Boolean(i.metadata?.[OVERLAY_KEY])),
@@ -1546,7 +1605,7 @@ function startBackgroundPage() {
     const toAdd = [], toUpdate = new Map();
     for (const [id, spec] of desired) {
       const cur = existing.get(id);
-      if (!cur) { const shape = makeBarShape(spec); if (shape) toAdd.push(shape); }
+      if (!cur) { const item = makeBarItem(spec); if (item) toAdd.push(item); }
       else if (!sameBar(cur, spec)) toUpdate.set(id, spec);
     }
     if (toDelete.length) await OBR.scene.local.deleteItems(toDelete);
@@ -1557,10 +1616,19 @@ function startBackgroundPage() {
           const s = toUpdate.get(d.id);
           if (!s) continue;
           d.position = { x: s.x, y: s.y };
-          d.width = s.width; d.height = s.height;
-          d.style = d.style || {};
-          d.style.fillColor = s.fillColor; d.style.fillOpacity = s.fillOpacity;
           d.visible = s.visible;
+          if (s.kind === "text") {
+            const t = d.text || (d.text = { richText: [], plainText: "", type: "PLAIN", width: "AUTO", height: "AUTO", style: {} });
+            t.type = "PLAIN"; t.plainText = s.plainText; t.width = s.width; t.height = s.height;
+            t.richText = [{ type: "paragraph", children: [{ text: s.plainText }] }];
+            t.style = t.style || {};
+            for (const k of TEXT_STYLE_KEYS) t.style[k] = s[k];
+          } else {
+            d.width = s.width; d.height = s.height;
+            d.style = d.style || {};
+            d.style.fillColor = s.fillColor; d.style.fillOpacity = s.fillOpacity;
+            d.style.strokeColor = s.strokeColor; d.style.strokeOpacity = s.strokeOpacity; d.style.strokeWidth = s.strokeWidth;
+          }
         }
       });
     }

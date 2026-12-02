@@ -1,13 +1,14 @@
 # Arcane Arena
 
 A small D&D 5e combat helper for Owlbear Rodeo. It keeps token sheets, HP,
-simple attacks and initiative in one place—without map overlays, background
-polling, large preset libraries or a build system.
+simple attacks and initiative in one place—without shared map overlays,
+background polling, large preset libraries or a build system.
 
 ## What it does
 
 - Add or edit a token sheet from its right-click menu.
 - Track HP, temporary HP, AC and initiative bonus, with an optional UI toggle to hide exact stats from players.
+- Show a small HP bar under each token that has a sheet, with current/max in the middle; it follows Owlbear's own label styling and players only see it for public sheets.
 - Roll an attack against a target's AC, apply damage, or apply healing.
 - Add selected tokens to initiative and advance the turn order.
 - Store sheet data on the token, so it travels with the scene.
@@ -66,9 +67,10 @@ sheet format and [`examples/`](examples/) for sample sheets.
   Saving throws are manual; no status-condition engine or hidden overlay
   system is maintained.
 
-The trade-off is intentional: no HP bars on the map, monster/template library,
-AI import flow, room-wide combat log or advanced settings. On turn changes, each
-client pans to and locally highlights the active token.
+The trade-off is intentional: no monster/template library, AI import flow,
+room-wide combat log or advanced settings. The HP bar is a local attachment
+drawn by each client from the token's sheet—never written to the shared scene.
+On turn changes, each client pans to and locally highlights the active token.
 
 ## Development
 

@@ -39,3 +39,11 @@ each client pans to and selects the active token for a local map highlight. The
 extension does not create shared map overlays, run background intervals, use
 external libraries, or require an application build step. The only vendor file
 is the Owlbear SDK.
+
+The one map decoration is the HP bar: the background page draws three local
+attachments under every token with a sheet—a track, an inset fill and a
+centred `current/max` text item in Owlbear's label style. They live in
+`scene.local`, so each client owns its own copy and nothing is written to the
+shared scene. `healthBarSpecs()` is the pure function that turns a token and
+sheet into those specs; `renderHealthBars()` diffs them against the existing
+local items and only updates what changed.

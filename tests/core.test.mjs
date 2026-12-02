@@ -14,6 +14,7 @@ import {
   expandBounds,
   formatActionLines,
   formatDamageParts,
+  healthBarSpecs,
   normalizeSheet,
   parseActionLines,
   parseDice,
@@ -227,4 +228,38 @@ test("turn metadata is normalized", () => {
     active: true, round: 3, currentId: "token",
   });
   assert.deepEqual(readTurn(null), { active: false, round: 0, currentId: null });
+});
+
+test("health bar stacks a track, a proportional inset fill and a centred current/max label", () => {
+  const token = {
+    id: "boar", type: "IMAGE", position: { x: 300, y: 200 }, scale: { x: 1, y: 1 },
+    image: { width: 300, height: 300 }, grid: { dpi: 300, offset: { x: 150, y: 150 } },
+  };
+  const [bg, fill, text] = healthBarSpecs(token, normalizeSheet({ name: "Boar", maxHp: 30, hp: 24 }), 150);
+  assert.deepEqual([bg.part, fill.part, text.part], ["bg", "fill", "text"]);
+  assert.deepEqual([bg.kind, fill.kind, text.kind], ["shape", "shape", "text"]);
+  assert.ok(bg.zIndex < fill.zIndex && fill.zIndex < text.zIndex);
+  // Track sits centred under a 150px token and is 80% of its width.
+  assert.deepEqual([bg.x, bg.y, bg.width, bg.height], [240, 279, 120, 15]);
+  // The label spans the whole bar, so its centred text lands over the middle.
+  assert.deepEqual([text.x, text.y, text.width, text.height], [bg.x, bg.y, bg.width, bg.height]);
+  assert.equal(text.plainText, "24/30");
+  assert.deepEqual([text.textAlign, text.textAlignVertical], ["CENTER", "MIDDLE"]);
+  // The fill is inset inside the track and follows the hp ratio.
+  const inset = fill.x - bg.x;
+  assert.equal(inset, 2);
+  assert.deepEqual([fill.y, fill.height], [bg.y + inset, bg.height - inset * 2]);
+  assert.equal(fill.width, Math.round((bg.width - inset * 2) * (24 / 30)));
+  assert.equal(fill.fillColor, "#54c17b");
+  assert.equal(fill.fillOpacity, 1);
+
+  const [, deadFill, deadText] = healthBarSpecs(token, normalizeSheet({ maxHp: 30, hp: 0 }), 150);
+  assert.equal(deadText.plainText, "0/30");
+  assert.equal(deadFill.fillOpacity, 0);
+  assert.equal(deadFill.fillColor, "#e5584f");
+  const [, hurtFill] = healthBarSpecs(token, normalizeSheet({ maxHp: 40, hp: 20 }), 150);
+  assert.equal(hurtFill.fillColor, "#f0a44a");
+  // Hidden tokens keep hidden bars; everything stays attached to the token.
+  const [hiddenBg] = healthBarSpecs({ ...token, visible: false }, normalizeSheet({ maxHp: 30, hp: 30 }), 150);
+  assert.deepEqual([hiddenBg.visible, hiddenBg.tokenId], [false, "boar"]);
 });
