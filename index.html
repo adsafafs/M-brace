@@ -19,6 +19,7 @@
     <nav class="tabs" aria-label="Main sections">
       <button class="tab-button active" data-tab="turns">Turns</button>
       <button class="tab-button" data-tab="characters">Characters</button>
+      <button class="tab-button" data-tab="library">Library</button>
     </nav>
 
     <main>
@@ -90,6 +91,29 @@
           </div>
           <div id="turn-list" class="turn-list empty">No combatants yet.</div>
           <p class="hint">Initiative is rolled when tokens are added. The GM controls the turn pointer.</p>
+        </section>
+      </section>
+
+      <section id="tab-library" class="tab">
+        <section class="card">
+          <h2 class="section-title">Statblock library</h2>
+          <p class="library-intro">Reusable statblocks saved to your Owlbear profile. Select one or more tokens on the map, then click <strong>Apply</strong> — they get that sheet at full health and keep their token names.</p>
+          <div class="library-save">
+            <input id="library-name" type="text" maxlength="48" placeholder="Statblock name" aria-label="Statblock name" />
+            <button id="library-save-current" class="button small" type="button">Save current character</button>
+          </div>
+          <details class="library-tools">
+            <summary>Add from JSON</summary>
+            <textarea id="library-json" class="library-json" rows="5" spellcheck="false"
+              placeholder="Paste character JSON — the same format as Export JSON / AI Prompt in the statblock editor"></textarea>
+            <div class="button-row">
+              <button id="library-add-json" class="button small" type="button">Add to library</button>
+              <button id="library-import-file" class="button small" type="button">Import .json</button>
+              <input id="library-file" type="file" accept=".json,application/json" hidden />
+            </div>
+          </details>
+          <div id="library-status" class="status" role="status"></div>
+          <div id="library-list" class="library-list empty">Library is empty.</div>
         </section>
       </section>
     </main>
