@@ -292,6 +292,18 @@ export function sheetFromItem(item) {
   if (!raw || typeof raw !== "object") return null;
   try { return normalizeSheet(raw); } catch { return null; }
 }
+/** Layers that hold statblock-capable tokens — the same rule the context menu filters on. */
+export const TOKEN_LAYERS = Object.freeze(["CHARACTER", "MOUNT"]);
+/**
+ * A token is an unattached image on the CHARACTER or MOUNT layer, or any image
+ * that already carries a sheet (so older sheets stay reachable). Owlbear keeps
+ * maps on MAP, props on PROP and drawings on DRAWING; those are never listed as
+ * characters, given HP bars, added to initiative, or accepted as write targets.
+ */
+export function isToken(item) {
+  if (!isImage(item) || item.attachedTo) return false;
+  return TOKEN_LAYERS.includes(item.layer) || Boolean(sheetFromItem(item));
+}
 export function applyDamage(sheet, amount) {
   const total = int(amount, 0, 0, 999999);
   const hpBefore = sheet.hp, tempBefore = sheet.tempHp;
@@ -434,7 +446,7 @@ async function applySheetRequestInner({ tokenId, ops, requestId }) {
   let found = false, changed = false;
   try {
     await OBR.scene.items.updateItems(
-      (item) => item.id === tokenId && isImage(item) && !item.attachedTo,
+      (item) => item.id === tokenId && isToken(item),
       (drafts) => {
         found = false; changed = false; // reset in case SDK retries the callback
         for (const draft of drafts) {
@@ -552,10 +564,10 @@ function signalLibraryChanged() {
 export const tokenName = (item, sheet = sheetFromItem(item)) =>
   sheet?.name || item?.name || item?.text?.plainText || "Unnamed";
 export const isCombatant = (item) =>
-  isImage(item) && !item.attachedTo && Number.isFinite(item.metadata?.[INITIATIVE_KEY]?.initiative);
+  isToken(item) && Number.isFinite(item.metadata?.[INITIATIVE_KEY]?.initiative);
 export function buildCharacterList(items, role = "GM") {
   return (items || [])
-    .filter((item) => isImage(item) && !item.attachedTo && (role === "GM" || item.visible !== false))
+    .filter((item) => isToken(item) && (role === "GM" || item.visible !== false))
     .sort((a, b) => tokenName(a).localeCompare(tokenName(b)) || a.id.localeCompare(b.id));
 }
 export function chooseCharacterId(characters, previousId) {
@@ -628,7 +640,7 @@ async function applyInitiativeRequestInner({ action, ids, setVal }) {
   const rolls = [];
   try {
     await OBR.scene.items.updateItems(
-      (item) => ids.includes(item.id) && isImage(item) && !item.attachedTo,
+      (item) => ids.includes(item.id) && isToken(item),
       (drafts) => {
         rolls.length = 0; // reset on SDK retry
         for (const draft of drafts) {
@@ -734,7 +746,7 @@ export async function openStatblock(tokenId, anchorElementId = null) {
 export async function openLibraryEntry(entryId, anchorElementId = null) {
   await openPopover(LIBRARY_POPOVER_ID, `${STATBLOCK_URL}?library=${encodeURIComponent(entryId)}`, anchorElementId);
 }
-const tokenFilter = [
+const tokenFilter = [ // CHARACTER || MOUNT — mirrors TOKEN_LAYERS / isToken()
   { key: "layer", value: "CHARACTER", coordinator: "||" },
   { key: "layer", value: "MOUNT" },
 ];
@@ -1031,7 +1043,7 @@ function startPanelPage() {
   }
   async function applyLibraryEntry(entry) {
     const sel = await OBR.player.getSelection().catch(() => []);
-    const tokens = (await OBR.scene.items.getItems((i) => sel.includes(i.id) && isImage(i) && !i.attachedTo))
+    const tokens = (await OBR.scene.items.getItems((i) => sel.includes(i.id) && isToken(i)))
       .filter((t) => state.role === "GM" || sheetFromItem(t)?.playersSeeStats !== false);
     if (!tokens.length) {
       return setLibraryStatus("Select one or more tokens on the map first (tokens with private statblocks are skipped).", "warn");
@@ -1234,7 +1246,7 @@ function startPanelPage() {
         } catch {}
       }
       const selectedCharacter = state.characters.find((item) => item.id === selectedCharacterId) || null;
-      const selected = items.filter((i) => selection.includes(i.id) && isImage(i) && !i.attachedTo);
+      const selected = items.filter((i) => selection.includes(i.id) && isToken(i));
       const targetPick = state.pendingAttack
         ? selected.find((i) => i.id !== state.pendingAttack.attackerId)
         : null;
@@ -1253,7 +1265,7 @@ function startPanelPage() {
   }
   async function addSelected() {
     const sel = await OBR.player.getSelection().catch(() => []);
-    const items = await OBR.scene.items.getItems((i) => sel.includes(i.id) && isImage(i) && !i.attachedTo);
+    const items = await OBR.scene.items.getItems((i) => sel.includes(i.id) && isToken(i));
     if (!items.length) return setLog("Select one or more tokens on the map first.");
     const res = await addToInitiative(items);
     if (res.status === "pending") setLog("Initiative request sent to the GM.");
@@ -1857,7 +1869,7 @@ function startBackgroundPage() {
     ]);
     const desired = new Map();
     for (const item of items) {
-      if (!isImage(item) || item.attachedTo) continue;
+      if (!isToken(item)) continue;
       const sheet = sheetFromItem(item);
       if (!sheet) continue;
       if (state.role !== "GM" && (item.visible === false || sheet.playersSeeStats === false)) continue;

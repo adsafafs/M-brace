@@ -19,6 +19,13 @@ presentation, and `js/vendor/obr-sdk.mjs` is the vendored third-party SDK.
 The token is the source of truth for its own data. UI code reads it on Owlbear
 change events; it does not maintain a second copy or poll on a timer.
 
+A *token* is defined once, in `isToken()`: an unattached image on the
+`CHARACTER` or `MOUNT` layer (the same layers the context menu filters on), or
+any image that already carries a sheet so older sheets stay reachable. The
+character list, turn order, HP bars, attack targeting, "Add selected" and
+Library **Apply**, and the GM-side write guards for sheet and initiative ops all
+use it, so the scene map, props and drawings are never mistaken for characters.
+
 ## Writes
 
 The **Sheet store** section in `js/arcane-arena.mjs` is the only sheet write

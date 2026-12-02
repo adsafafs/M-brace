@@ -7,6 +7,7 @@ shared map overlays, background polling or a build system.
 ## What it does
 
 - Add or edit a token sheet from its right-click menu.
+- Treat only CHARACTER- and MOUNT-layer images as characters (plus anything that already has a sheet) — the scene map, props and drawings never show up in the list, turn order, HP bars or targeting.
 - Track HP, temporary HP, AC and initiative bonus, with an optional UI toggle to hide exact stats from players.
 - Show a small HP bar under each token that has a sheet, with current/max in the middle; it follows Owlbear's own label styling and players only see it for public sheets.
 - Keep a personal **Library** of reusable statblocks: save the current character or paste JSON, edit entries later, then apply one to any selected tokens at full health.
