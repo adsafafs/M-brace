@@ -326,6 +326,10 @@ input[type="number"] { width: 100%; }
 .editor-main label.action-field { min-width: 0; color: var(--muted); font-size: 10px; }
 .action-field input, .action-field select, .action-field textarea { width: 100%; }
 .attack-bonus-field.hidden { display: none; }
+.action-stat-row { display: flex; gap: 7px; align-items: end; }
+.action-stat-row .action-field { flex: 1; }
+.action-stat-row .action-prof { flex: none; display: flex; align-items: center; gap: 6px; font-size: 10px; color: var(--muted); cursor: pointer; }
+.action-stat-row .action-prof input { width: auto; flex-shrink: 0; }
 .damage-builder { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 5px; }
 .damage-builder-heading { display: flex; justify-content: space-between; align-items: center; gap: 8px; color: var(--muted); font-size: 10px; font-weight: 700; }
 .damage-parts { display: flex; flex-direction: column; gap: 5px; }

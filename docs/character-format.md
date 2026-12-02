@@ -19,7 +19,7 @@ uses one action per line; the equivalent data shape is:
   "stats": { "str": 18, "dex": 14, "con": 16, "int": 10, "wis": 12, "cha": 8 },
   "playersSeeStats": true,
   "attacks": [
-    { "name": "Greatsword", "kind": "attack", "toHit": 5, "damage": "2d6+3" },
+    { "name": "Greatsword", "kind": "attack", "toHit": 5, "attackStat": "str", "damageStat": "str", "proficient": true, "damage": "2d6+3" },
     { "name": "Second Wind", "kind": "heal", "damage": "1d10+3" },
     { "name": "Fireball", "kind": "manual", "damage": "8d6", "notes": "DEX save DC 15; half on success" }
   ]
@@ -31,13 +31,15 @@ uses one action per line; the equivalent data shape is:
 Use this format in the **Attacks and actions** box:
 
 ```text
-Name | kind | hit bonus | damage dice | note
+Name | kind | hit bonus | damage dice | attack stat | damage stat | proficient | note
 ```
 
-- `attack`: `Longsword | attack | +5 | 1d8+3`
+- `attack`: `Longsword | attack | +5 | 1d8+3 | str | str | true`
 - `heal`: `Healing Word | heal | | 1d4+3`
-- `manual`: `Fireball | manual | | 8d6 | DEX save DC 15; half on success`
+- `manual`: `Fireball | manual | | 8d6 | | | DEX save DC 15; half on success`
 - Use `auto` as the hit bonus when an attack does not roll a d20.
+- `attack stat` / `damage stat` are ability keys (`str`, `dex`, `con`, `int`, `wis`, `cha`) or blank for none.
+- `proficient` is `true` to add the proficiency bonus to the attack roll (attack kind only).
 - Blank lines and lines beginning with `#` are ignored.
 
 Damage supports one or more dice terms and a flat modifier: `2d6+3`,
@@ -58,7 +60,7 @@ are rolled once. Damage types and ranges are deliberately not modeled.
 | `ac` | Armor Class used for attack rolls. |
 | `initiativeBonus` | Added to the d20 when the token is added to initiative. |
 | `playersSeeStats` | When false, non-GM clients see only a coarse health label in the addon UI, not HP, AC, or actions. |
-| `attacks` | Up to 32 actions. `kind` is `attack`, `heal`, or `manual`. |
+| `attacks` | Up to 32 actions. `kind` is `attack`, `heal`, or `manual`. Each attack can set `attackStat` (ability key for the d20 roll), `damageStat` (ability key for damage), `proficient` (true adds proficiency to the attack roll), plus the flat `toHit` bonus. |
 
 Ability modifiers are derived, never stored: `floor((score - 10) / 2)` (`18 -> +4`,
 `8 -> -1`). The editor shows them live and also shows the level's proficiency
