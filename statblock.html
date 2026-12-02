@@ -19,6 +19,30 @@
     <main class="editor-main">
       <label>Name<input id="sheet-name" type="text" maxlength="48" /></label>
       <div class="editor-grid">
+        <label>Level<input id="sheet-level" type="number" min="1" max="20" /></label>
+        <label>Speed (ft)<input id="sheet-speed" type="number" min="0" max="120" step="5" /></label>
+        <label>Class<input id="sheet-class" type="text" maxlength="40" placeholder="e.g. Fighter" /></label>
+        <label>Ancestry<input id="sheet-ancestry" type="text" maxlength="40" placeholder="e.g. Human" /></label>
+        <label>Background<input id="sheet-background" type="text" maxlength="40" placeholder="e.g. Soldier" /></label>
+      </div>
+
+      <section class="abilities-editor" aria-labelledby="abilities-heading">
+        <div class="actions-editor-heading">
+          <h2 id="abilities-heading" class="section-title">Ability scores</h2>
+          <span id="proficiency-badge" class="badge" title="Derived from level">Prof +2</span>
+        </div>
+        <div class="ability-grid">
+          <label class="ability-field">STR<input id="stat-str" type="number" min="1" max="30" /><output id="mod-str" class="ability-mod">+0</output></label>
+          <label class="ability-field">DEX<input id="stat-dex" type="number" min="1" max="30" /><output id="mod-dex" class="ability-mod">+0</output></label>
+          <label class="ability-field">CON<input id="stat-con" type="number" min="1" max="30" /><output id="mod-con" class="ability-mod">+0</output></label>
+          <label class="ability-field">INT<input id="stat-int" type="number" min="1" max="30" /><output id="mod-int" class="ability-mod">+0</output></label>
+          <label class="ability-field">WIS<input id="stat-wis" type="number" min="1" max="30" /><output id="mod-wis" class="ability-mod">+0</output></label>
+          <label class="ability-field">CHA<input id="stat-cha" type="number" min="1" max="30" /><output id="mod-cha" class="ability-mod">+0</output></label>
+        </div>
+        <p class="hint">Modifiers are derived from scores. Proficiency bonus comes from level.</p>
+      </section>
+
+      <div class="editor-grid">
         <label>Current HP<input id="sheet-hp" type="number" min="0" max="9999" /></label>
         <label>Max HP<input id="sheet-max-hp" type="number" min="1" max="9999" /></label>
         <label>Temp HP<input id="sheet-temp-hp" type="number" min="0" max="999" /></label>

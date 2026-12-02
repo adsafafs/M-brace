@@ -8,7 +8,7 @@ shared map overlays, background polling or a build system.
 
 - Add or edit a token sheet from its right-click menu.
 - Treat only CHARACTER- and MOUNT-layer images as characters (plus anything that already has a sheet) — the scene map, props and drawings never show up in the list, turn order, HP bars or targeting.
-- Track HP, temporary HP, AC and initiative bonus, with an optional UI toggle to hide exact stats from players.
+- Track level, class/ancestry/background, speed, the six D&D ability scores, HP, temporary HP, AC and initiative bonus, with an optional UI toggle to hide exact stats from players.
 - Show a small HP bar under each token that has a sheet, with current/max in the middle; it follows Owlbear's own label styling and players only see it for public sheets.
 - Keep a personal **Library** of reusable statblocks: save the current character or paste JSON, edit entries later, then apply one to any selected tokens at full health.
 - Roll an attack against a target's AC, apply damage, or apply healing.
@@ -35,7 +35,7 @@ extension loaded.
 
 ## At the table
 
-1. Right-click a token → **Add Statblock**. Fill in HP, AC and initiative bonus, choose whether players can see its numbers, then save.
+1. Right-click a token → **Add Statblock**. Fill in level, ability scores (modifiers and proficiency bonus are derived), speed, HP, AC and initiative bonus, choose whether players can see its numbers, then save.
 2. In the character editor, click **Add action**. Choose Attack, Healing, or
    Other / manual; enter a name, attack bonus if relevant, and build damage from
    dice and flat-bonus parts. Add special details in Notes—no action-line syntax

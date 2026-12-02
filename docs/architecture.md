@@ -50,7 +50,9 @@ order or is deleted.
 ## Scope
 
 The rules code only handles d20 attacks, simple damage expressions, HP, healing
-and turn order. Saving throws are manual actions. When the active turn changes,
+and turn order. Ability modifiers and proficiency bonus are derived from the
+sheet's scores and level (`abilityModifier`, `proficiencyBonus`); they are never
+stored as independent values, so exports and JSON imports cannot drift. Saving throws are manual actions. When the active turn changes,
 each client pans to and selects the active token for a local map highlight. The
 extension does not create persisted shared map overlays, run background intervals, use
 external libraries, or require an application build step. The only vendor file
