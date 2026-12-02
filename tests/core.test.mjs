@@ -41,6 +41,8 @@ import {
   shouldFocusTurn,
   upsertLibraryEntry,
   vfxScaleAt,
+  actionRoll,
+  normalizeAttack,
 } from "../js/arcane-arena.mjs";
 
 test("dice parser accepts flat and multi-die expressions", () => {
@@ -152,6 +154,107 @@ test("damage builder formats dice and bonuses without pipe syntax", () => {
 test("action lines report useful validation errors", () => {
   assert.throws(() => parseActionLines("Sword | attack | nope | 1d8"), /hit bonus/);
   assert.throws(() => parseActionLines("Fireball | manual | | unknown"), /invalid damage dice/);
+});
+
+test("normalizeAttack reads attackStat, damageStat, and proficient", () => {
+  const atk = normalizeAttack({
+    name: "Longsword", kind: "attack", toHit: 3,
+    attackStat: "str", damageStat: "str", proficient: true,
+    damage: "1d8+3",
+  });
+  assert.deepEqual(atk, {
+    id: "attack-1", name: "Longsword", kind: "attack", toHit: 3,
+    attackStat: "str", damageStat: "str", proficient: true,
+    damage: "1d8+3", notes: "",
+  });
+});
+
+test("normalizeAttack treats blank or invalid stats as none", () => {
+  const atk = normalizeAttack({
+    name: "Dagger", kind: "attack", toHit: null,
+    attackStat: "none", damageStat: "notastat", proficient: "false",
+    damage: "1d4",
+  });
+  assert.equal(atk.attackStat, null);
+  assert.equal(atk.damageStat, null);
+  assert.equal(atk.proficient, false);
+  assert.equal(atk.toHit, null);
+});
+
+test("normalizeAttack rolls when an attack stat or proficiency is chosen", () => {
+  const withStat = normalizeAttack({
+    name: "Bow", kind: "attack", damage: "1d6+2", attackStat: "dex",
+  });
+  assert.equal(withStat.toHit, 0); // blank bonus becomes +0, not auto-hit
+
+  const withProf = normalizeAttack({
+    name: "Slam", kind: "attack", damage: "1d6", proficient: true,
+  });
+  assert.equal(withProf.toHit, 0);
+
+  const flatOnly = normalizeAttack({
+    name: "Sword", kind: "attack", toHit: 5, damage: "1d8",
+  });
+  assert.equal(flatOnly.toHit, 5);
+  assert.equal(flatOnly.attackStat, null);
+});
+
+test("actionRoll applies ability modifier and proficiency to attack, damage stat to damage", () => {
+  const sheet = normalizeSheet({
+    name: "Fighter", level: 5, stats: { str: 16, dex: 12 },
+  });
+  const atk = normalizeAttack({
+    name: "Greataxe", kind: "attack", toHit: 0,
+    attackStat: "str", damageStat: "str", proficient: true,
+    damage: "1d12",
+  });
+  const roll = actionRoll(sheet, atk);
+  // str 16 -> +3, proficiency at level 5 -> +3, flat toHit 0
+  assert.equal(roll.toHit, 6);
+  assert.equal(roll.damage, "1d12+3");
+  assert.equal(roll.attackStat, "str");
+  assert.equal(roll.damageStat, "str");
+  assert.equal(roll.proficient, true);
+  assert.equal(roll.damageMod, 3);
+});
+
+test("actionRoll uses flat bonus when no attack stat is chosen", () => {
+  const sheet = normalizeSheet({ name: "Wizard", level: 3, stats: { str: 10 } });
+  const atk = normalizeAttack({
+    name: "Dagger", kind: "attack", toHit: 4, damage: "1d4",
+  });
+  const roll = actionRoll(sheet, atk);
+  assert.equal(roll.toHit, 4);
+  assert.equal(roll.damage, "1d4");
+  assert.equal(roll.attackStat, null);
+  assert.equal(roll.damageStat, null);
+  assert.equal(roll.proficient, false);
+});
+
+test("actionRoll auto-hit and heal are not stat-modified", () => {
+  const sheet = normalizeSheet({ name: "Cleric", level: 1, stats: { wis: 18 } });
+  const auto = normalizeAttack({ name: "Missile", kind: "attack", toHit: null, damage: "3d4" });
+  assert.equal(actionRoll(sheet, auto).toHit, null);
+  assert.equal(actionRoll(sheet, auto).damage, "3d4");
+
+  const heal = normalizeAttack({ name: "Heal", kind: "heal", toHit: null, damage: "1d8+4" });
+  assert.equal(actionRoll(sheet, heal).toHit, null);
+  assert.equal(actionRoll(sheet, heal).damage, "1d8+4");
+});
+
+test("action lines round-trip attackStat, damageStat, and proficient", () => {
+  const source = [
+    "Longsword | attack | +3 | 1d8+3 | str | str | true |",
+    "Magic Missile | attack | auto | 3d4+3 ||||",
+    "Dagger | attack | +2 | 1d4 | dex | | false |",
+  ].join("\n");
+  const actions = parseActionLines(source);
+  assert.deepEqual(actions.map(({ kind, toHit, attackStat, damageStat, proficient }) => [kind, toHit, attackStat, damageStat, proficient]), [
+    ["attack", 3, "str", "str", true],
+    ["attack", null, null, null, false],
+    ["attack", 2, "dex", null, false],
+  ]);
+  assert.deepEqual(parseActionLines(formatActionLines(actions)), actions);
 });
 
 test("sheet replacement applies to the latest shape and keeps legacy fields", () => {

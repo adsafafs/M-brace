@@ -177,6 +177,13 @@ function normalizeTags(src) {
     speed: int(src.speed ?? src.speedFt ?? src.movement, 30, 0, 120),
   };
 }
+/** Parse a user-provided ability reference into a canonical ability key (or null). */
+function statKey(value) {
+  const key = String(value ?? "").trim().toLowerCase();
+  if (!key || ["none", "manual", "flat", "-"].includes(key)) return null;
+  const full = ABILITIES.find((a) => a.name.toLowerCase() === key);
+  return ABILITY_KEYS.includes(key) ? key : full?.key ?? null;
+}
 export function defaultSheet(name = "New Character") {
   return {
     version: 1,
@@ -220,12 +227,47 @@ export function normalizeAttack(input, index = 0) {
   }
   const rawHit = input.toHit === null || input.autoHit === true
     ? null : input.toHit ?? input.attackBonus ?? input.hit ?? input.modifier ?? 0;
+  const attackStat = statKey(input.attackStat ?? input.attackAbility);
+  const damageStat = statKey(input.damageStat ?? input.damageAbility ?? input.damageModifier);
+  const proficient = input.proficient === true || input.proficiency === true || input.proficient === "true";
+  // Choosing an attack ability or proficiency means this attack rolls; a blank
+  // manual bonus then counts as +0 instead of silently becoming auto-hit.
+  const rolls = rawHit !== null || attackStat !== null || proficient;
   return {
     id: String(input.id ?? `attack-${index + 1}`).slice(0, 48),
     name: String(input.name ?? input.attackName ?? input.title ?? `Attack ${index + 1}`).slice(0, 40),
     kind,
-    toHit: kind === "attack" && rawHit !== null ? int(rawHit, 0, -20, 40) : null,
+    toHit: kind === "attack" && rolls ? int(rawHit, 0, -20, 40) : null,
+    // Which ability feeds the attack roll / damage, and whether proficiency is
+    // added to the attack roll. `toHit` stays the manual/extra flat bonus.
+    attackStat,
+    damageStat,
+    proficient,
     damage, notes,
+  };
+}
+/**
+ * Resolve an action's numbers against its sheet: chosen ability modifier plus
+ * proficiency (attack only), and the damage expression with the damage
+ * ability's modifier appended. Pure; a legacy action with no stats is unchanged.
+ */
+export function actionRoll(sheet, attack) {
+  const modFor = (key) => key ? abilityModifier(sheet.stats?.[key] ?? 10) : 0;
+  const prof = proficiencyBonus(sheet.level);
+  const auto = attack.toHit === null && !attack.attackStat && !attack.proficient;
+  const baseToHit = attack.toHit ?? 0;
+  const toHit = attack.kind !== "attack" || auto ? null
+    : attack.attackStat ? modFor(attack.attackStat) + (attack.proficient ? prof : 0) + baseToHit
+    : baseToHit + (attack.proficient ? prof : 0);
+  const damageMod = modFor(attack.damageStat);
+  const damage = damageMod ? `${attack.damage}${damageMod > 0 ? "+" : ""}${damageMod}` : attack.damage;
+  return {
+    toHit,
+    damage,
+    attackStat: attack.attackStat ?? null,
+    damageStat: attack.damageStat ?? null,
+    proficient: Boolean(attack.proficient),
+    damageMod,
   };
 }
 export function normalizeSheet(input) {
@@ -278,6 +320,9 @@ export function exportSheetJson(sheet) {
     playersSeeStats: s.playersSeeStats,
     attacks: s.attacks.map((a) => ({
       name: a.name, kind: a.kind, toHit: a.kind === "attack" ? a.toHit : null,
+      ...(a.attackStat ? { attackStat: a.attackStat } : {}),
+      ...(a.damageStat ? { damageStat: a.damageStat } : {}),
+      ...(a.proficient ? { proficient: true } : {}),
       damage: a.damage, ...(a.notes ? { notes: a.notes } : {}),
     })),
   }, null, 2);
@@ -322,6 +367,9 @@ Schema:
       "name": "string (max 40 chars)",
       "kind": "attack | heal | manual",
       "toHit": 5,
+      "attackStat": "str",
+      "damageStat": "str",
+      "proficient": true,
       "damage": "1d8+3",
       "notes": "optional string (max 160 chars)"
     }
@@ -335,6 +383,9 @@ Rules:
   - Use kind "attack" for attack rolls with integer "toHit", or "toHit": null for auto-hit (e.g., Magic Missile).
   - Use kind "heal" for healing spells/abilities with "toHit": null.
   - Use kind "manual" for saving throws, AoEs, multiattack notes, conditions, or homebrew/edge-case rules, with "toHit": null, "damage": "1" (or roll formula), and details in "notes".
+  - "attackStat" is the ability key (str/dex/con/int/wis/cha) added to the attack roll; omit or null for a flat bonus.
+  - "damageStat" is the ability key added to damage; omit or null for no damage modifier.
+  - "proficient": true adds proficiency bonus to the attack roll (attack kind only).
 - "damage" MUST be a pure dice/integer formula using + or - only (e.g., "1d8+4", "2d6+3+1d6", "10"). Put damage types, save DCs, ranges, and riders in "notes".
 Example:
 {
@@ -347,7 +398,7 @@ Example:
   "initiativeBonus": 3,
   "playersSeeStats": true,
   "attacks": [
-    { "name": "Longsword", "kind": "attack", "toHit": 6, "damage": "1d8+3", "notes": "Slashing; 1d10+3 versatile" },
+    { "name": "Longsword", "kind": "attack", "toHit": 6, "attackStat": "str", "damageStat": "str", "proficient": true, "damage": "1d8+3", "notes": "Slashing; 1d10+3 versatile" },
     { "name": "Fireball (DC 14)", "kind": "manual", "toHit": null, "damage": "8d6", "notes": "DEX save DC 14, 20ft radius, half on save" },
     { "name": "Healing Word", "kind": "heal", "toHit": null, "damage": "1d4+3", "notes": "Bonus action, 60ft" }
   ]
@@ -438,7 +489,16 @@ export function parseActionLines(text) {
     const kind = String(cols[1] || "attack").toLowerCase();
     const mod = cols[2] || "";
     const damage = cols[3] || (kind === "attack" ? "" : mod);
-    const notes = cols.slice(4).join(" | ");
+    // New columns: attackStat | damageStat | proficient | notes.
+    // Old lines have 5 columns (… | notes); detect by column count.
+    let attackStat = null, damageStat = null, proficient = false, notesStart = 4;
+    if (cols.length >= 8) {
+      attackStat = statKey(cols[4]) || null;
+      damageStat = statKey(cols[5]) || null;
+      proficient = String(cols[6] || "").toLowerCase() === "true";
+      notesStart = 7;
+    }
+    const notes = cols.slice(notesStart).join(" | ");
     if (!name || !["attack", "heal", "manual"].includes(kind)) throw new Error(`Line ${i + 1}: use attack, heal, or manual.`);
     if (!parseDice(damage)) throw new Error(`Line ${i + 1}: invalid damage dice.`);
     let toHit = null;
@@ -447,7 +507,7 @@ export function parseActionLines(text) {
       toHit = clamp(Number.parseInt(mod, 10), -20, 40);
     }
     if (attacks.length >= 32) throw new Error("A sheet can have at most 32 actions.");
-    attacks.push({ id: `attack-${attacks.length + 1}`, name: name.slice(0, 40), kind, toHit, damage: damage.trim(), notes: notes.slice(0, 160) });
+    attacks.push({ id: `attack-${attacks.length + 1}`, name: name.slice(0, 40), kind, toHit, attackStat, damageStat, proficient, damage: damage.trim(), notes: notes.slice(0, 160) });
   }
   return attacks;
 }
@@ -455,8 +515,11 @@ export function formatActionLines(attacks) {
   return (attacks || []).map((a) => {
     const mod = a.kind === "attack" ? (a.toHit === null ? "auto" : formatMod(a.toHit)) : "";
     const name = String(a.name || "Action").replace(/\|/g, "/");
+    const attackStat = String(a.attackStat || "").replace(/\|/g, "/");
+    const damageStat = String(a.damageStat || "").replace(/\|/g, "/");
+    const proficient = a.proficient === true ? "true" : "";
     const extra = String(a.notes || "").replace(/\|/g, "/");
-    return `${name} | ${a.kind} | ${mod} | ${a.damage} | ${extra}`;
+    return `${name} | ${a.kind} | ${mod} | ${a.damage} | ${attackStat} | ${damageStat} | ${proficient} | ${extra}`;
   }).join("\n");
 }
 export function formatDamageParts(parts) {
@@ -1061,10 +1124,19 @@ function startPanelPage() {
       return cell;
     }));
   }
-  const attackDetail = (atk) => atk.kind === "manual"
-    ? `Manual · ${atk.damage}${atk.notes ? ` · ${atk.notes}` : ""}`
-    : atk.kind === "heal" ? `Heal · ${atk.damage}`
-    : `${atk.toHit === null ? "Auto-hit" : formatMod(atk.toHit)} · ${atk.damage}`;
+  const statLabel = (key) => ABILITIES.find((a) => a.key === key)?.label ?? "";
+  const attackDetail = (atk) => {
+    const tags = [
+      atk.attackStat ? statLabel(atk.attackStat) : null,
+      atk.proficient ? "prof" : null,
+      atk.damageStat ? `+${statLabel(atk.damageStat)} dmg` : null,
+    ].filter(Boolean).join(" · ");
+    const suffix = tags ? ` · ${tags}` : "";
+    return atk.kind === "manual"
+      ? `Manual · ${atk.damage}${atk.notes ? ` · ${atk.notes}` : ""}`
+      : atk.kind === "heal" ? `Heal · ${atk.damage}${suffix}`
+      : `${atk.toHit === null ? "Auto-hit" : formatMod(atk.toHit)} · ${atk.damage}${suffix}`;
+  };
   function renderCharacter() {
     ui.selectionEmpty?.classList.toggle("hidden", Boolean(state.token));
     ui.selectionCard?.classList.toggle("hidden", !state.token);
@@ -1343,34 +1415,44 @@ function startPanelPage() {
   const hpStatus = (res) => res?.status === "applied" ? "HP updated"
     : res?.status === "pending" ? "sent to GM"
     : res?.status === "error" ? "HP update failed" : "HP unchanged";
-  function rollAttackOutcome(attack, ac, acLabel) {
+  function rollAttackOutcome(attack, ac, acLabel, rollStats) {
+    const resolved = rollStats ?? { toHit: attack.toHit, damage: attack.damage };
     let outcome = "hit", rollText = "", amount = 0, damageText = "";
     if (attack.kind === "heal") {
-      const roll = rollDamage(attack.damage);
+      const roll = rollDamage(resolved.damage);
       amount = roll.total; damageText = `${roll.detail} = ${amount} healing`; outcome = "heal";
     } else {
       let crit = false, hit = true;
-      if (attack.toHit !== null) {
+      if (resolved.toHit !== null) {
         const roll = rollD20();
-        const total = roll.kept + attack.toHit;
+        const total = roll.kept + resolved.toHit;
         crit = roll.kept === 20;
         const fumble = roll.kept === 1;
         hit = crit || (!fumble && total >= ac);
         outcome = crit ? "crit" : fumble ? "fumble" : hit ? "hit" : "miss";
-        rollText = `d20 ${roll.kept} ${formatMod(attack.toHit)} = ${total} vs AC ${acLabel}`;
+        rollText = `d20 ${roll.kept} ${formatMod(resolved.toHit)} = ${total} vs AC ${acLabel}`;
       } else rollText = acLabel ? `Auto-hit vs AC ${acLabel}` : "Auto-hit";
       if (hit) {
-        const roll = rollDamage(attack.damage, crit);
+        const roll = rollDamage(resolved.damage, crit);
         amount = roll.total; damageText = `${roll.detail} = ${amount} damage`;
       }
     }
     return { outcome, rollText, amount, damageText };
   }
+  /** The attacker's live sheet, so attack/damage stats use its current scores. */
+  function attackerSheetFor(pending) {
+    const item = state.characters.find((c) => c.id === pending.attackerId)
+      || (state.token?.id === pending.attackerId ? state.token : null);
+    return item ? sheetFromItem(item) : null;
+  }
   async function resolveAttack(pending, target, acOverride = null) {
     const { attack, attackerName } = pending;
     const sheet = sheetFromItem(target);
     const targetName = tokenName(target, sheet);
-    if (!sheet && acOverride === null && attack.kind === "attack" && attack.toHit !== null) {
+    const attackerSheet = attackerSheetFor(pending);
+    const rolled = attackerSheet ? actionRoll(attackerSheet, attack)
+      : { toHit: attack.toHit, damage: attack.damage };
+    if (!sheet && acOverride === null && attack.kind === "attack" && rolled.toHit !== null) {
       state.pendingTarget = { pending, target };
       if (ui.targetAc) ui.targetAc.value = "10";
       ui.acPrompt?.classList.remove("hidden");
@@ -1379,7 +1461,7 @@ function startPanelPage() {
     const ac = acOverride ?? sheet?.ac ?? 10;
     const isPrivate = state.role !== "GM" && sheet?.playersSeeStats === false;
     const acLabel = sheet ? (isPrivate ? "hidden" : String(ac)) : (acOverride !== null ? String(ac) : "");
-    const { outcome, rollText, amount, damageText } = rollAttackOutcome(attack, ac, acLabel);
+    const { outcome, rollText, amount, damageText } = rollAttackOutcome(attack, ac, acLabel, rolled);
     playAttackVfx(target, outcome).catch((err) => warn("attack vfx failed", err));
     const update = sheet && amount > 0
       ? await mutateSheet(target.id, [{ op: attack.kind === "heal" ? "heal" : "damage", n: amount }])
@@ -1683,10 +1765,37 @@ function startEditorPage() {
     const kind = makeActionSelect([["attack", "Attack"], ["heal", "Healing"], ["manual", "Other / manual"]], attack.kind || "attack");
     fields.append(makeActionField("Action type", kind));
     const toHit = numberInput(attack.toHit, -20, 40, "Auto-hit");
-    const bonusField = makeActionField("Attack bonus (blank = auto-hit)", toHit, "attack-bonus-field full");
+    const bonusField = makeActionField("Attack bonus (extra, blank = auto-hit)", toHit, "attack-bonus-field full");
     bonusField.classList.toggle("hidden", kind.value !== "attack");
     kind.addEventListener("change", () => bonusField.classList.toggle("hidden", kind.value !== "attack"));
     fields.append(bonusField);
+
+    // Optional ability modifiers: attack stat (and proficiency) for the d20 roll,
+    // damage stat for the damage roll. Blank keeps a manual/legacy flat value.
+    const statOptions = [["", "None"], ...ABILITIES.map((a) => [a.key, `${a.label} (${a.name})`])];
+    const attackStat = makeActionSelect(statOptions, attack.attackStat || "");
+    attackStat.dataset.role = "attack-stat";
+    attackStat.setAttribute("aria-label", "Attack ability");
+    const damageStat = makeActionSelect(statOptions, attack.damageStat || "");
+    damageStat.dataset.role = "damage-stat";
+    damageStat.setAttribute("aria-label", "Damage ability");
+    const statRow = el("div", "action-stat-row full");
+    const attackStatField = makeActionField("Attack ability", attackStat);
+    const damageStatField = makeActionField("Damage ability", damageStat);
+    const profWrap = el("label", "action-field action-prof");
+    const prof = el("input");
+    prof.type = "checkbox";
+    prof.checked = attack.proficient === true;
+    prof.dataset.role = "proficient";
+    profWrap.append(prof, document.createTextNode(" Add proficiency to attack"));
+    statRow.append(attackStatField, damageStatField, profWrap);
+    fields.append(statRow);
+    const syncStatVisibility = () => {
+      attackStatField.classList.toggle("hidden", kind.value !== "attack");
+      profWrap.classList.toggle("hidden", kind.value !== "attack");
+    };
+    syncStatVisibility();
+    kind.addEventListener("change", syncStatVisibility);
 
     const damageBuilder = el("div", "damage-builder");
     const damageHeading = el("div", "damage-builder-heading");
@@ -1761,7 +1870,20 @@ function startEditorPage() {
       const damage = readDamageParts(card, name);
       if (!parseDice(damage)) throw new Error(`${name}: check the damage/healing parts.`);
       const notes = card.querySelector(".action-notes")?.value.trim() || "";
-      return { id: card.dataset.attackId || `attack-${index + 1}`, name, kind, toHit: kind === "attack" ? toHit : null, damage, notes };
+      const attackStatSel = card.querySelector('[data-role="attack-stat"]');
+      const damageStatSel = card.querySelector('[data-role="damage-stat"]');
+      const profSel = card.querySelector('[data-role="proficient"]');
+      return {
+        id: card.dataset.attackId || `attack-${index + 1}`,
+        name,
+        kind,
+        toHit: kind === "attack" ? toHit : null,
+        attackStat: attackStatSel ? attackStatSel.value || null : null,
+        damageStat: damageStatSel ? damageStatSel.value || null : null,
+        proficient: kind === "attack" && profSel ? profSel.checked === true : false,
+        damage,
+        notes,
+      };
     });
   }
   function readFormSheet(allowEmptyName = false) {
@@ -1950,7 +2072,8 @@ function startEditorPage() {
       if (count >= 32) return setStatus("A sheet can have at most 32 actions.", "warn");
       ui.attacks.querySelector(".empty")?.remove();
       const card = makeActionCard({
-        id: `new-action-${state.nextActionId++}`, name: "New action", kind: "attack", toHit: 0, damage: "1d8", notes: "",
+        id: `new-action-${state.nextActionId++}`, name: "New action", kind: "attack", toHit: 0,
+        attackStat: null, damageStat: null, proficient: false, damage: "1d8", notes: "",
       }, count);
       ui.attacks.append(card);
       refreshActionTitles();
