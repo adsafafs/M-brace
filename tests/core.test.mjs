@@ -25,6 +25,7 @@ import {
   parseActionLines,
   parseDice,
   parseSheetJson,
+  pickFromSelection,
   readTurn,
   removeLibraryEntry,
   rollDamage,
@@ -190,6 +191,25 @@ test("character list sorts tokens and preserves the remembered selection", () =>
   assert.equal(chooseCharacterId(playerList, "zed"), "zed");
   assert.equal(chooseCharacterId(playerList, "removed-token"), "aster");
   assert.equal(chooseCharacterId([], "removed-token"), null);
+});
+
+test("a changed single-token map selection picks that character; nothing else does", () => {
+  const ids = ["boar", "goblin"];
+  // Fresh click on a listed token -> picked, with the new key.
+  const first = pickFromSelection(["goblin"], null, { characterIds: ids });
+  assert.deepEqual(first, { id: "goblin", key: "goblin" });
+  // Same selection again (scene refresh) -> no pick, same key.
+  assert.deepEqual(pickFromSelection(["goblin"], first.key, { characterIds: ids }), { id: null, key: "goblin" });
+  // Order-independent key, so re-ordering a multi-selection is not a change.
+  assert.equal(pickFromSelection(["boar", "goblin"], "boar\ngoblin", { characterIds: ids }).id, null);
+  // Multi-select, empty selection, and unlisted items never pick.
+  assert.deepEqual(pickFromSelection(["boar", "goblin"], "", { characterIds: ids }), { id: null, key: "boar\ngoblin" });
+  assert.deepEqual(pickFromSelection([], "goblin", { characterIds: ids }), { id: null, key: "" });
+  assert.deepEqual(pickFromSelection(["prop"], "goblin", { characterIds: ids }), { id: null, key: "prop" });
+  // While an action waits for a target, the click is the target pick, not a list pick.
+  assert.deepEqual(pickFromSelection(["goblin"], "boar", { characterIds: ids, pending: true }), { id: null, key: "goblin" });
+  // Null/undefined selections are tolerated.
+  assert.deepEqual(pickFromSelection(null, null), { id: null, key: "" });
 });
 
 test("only CHARACTER/MOUNT-layer images, or anything already carrying a sheet, count as tokens", () => {

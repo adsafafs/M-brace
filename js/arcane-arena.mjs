@@ -573,6 +573,19 @@ export function buildCharacterList(items, role = "GM") {
 export function chooseCharacterId(characters, previousId) {
   return characters?.some((item) => item.id === previousId) ? previousId : characters?.[0]?.id ?? null;
 }
+/**
+ * Which character a map selection should pick in the Characters list. Only a
+ * *changed* single-token selection picks (so a list choice survives scene
+ * refreshes), never for multi-selections or non-tokens, and never while an
+ * action is waiting for a target (the attacker stays selected). The new
+ * selection key is returned either way so callers can track changes.
+ */
+export function pickFromSelection(selectedIds, previousKey, { characterIds = [], pending = false } = {}) {
+  const key = [...(selectedIds || [])].sort().join("\n");
+  if (key === previousKey || pending || key === "" || (selectedIds?.length ?? 0) !== 1) return { id: null, key };
+  const id = selectedIds[0];
+  return { id: characterIds.includes(id) ? id : null, key };
+}
 export function shouldFocusTurn(previous, next) {
   return Boolean(next?.active && next.currentId
     && (!previous?.active || previous.currentId !== next.currentId));
@@ -827,7 +840,15 @@ function startPanelPage() {
   let selectedCharacterId = null;
   try { selectedCharacterId = localStorage.getItem(LAST_CHARACTER_KEY); } catch {}
   const state = { role: "PLAYER", token: null, characters: [], order: [], turn: { ...EMPTY_TURN }, library: normalizeLibrary(null),
-    pendingAttack: null, pendingTarget: null, deferredTurnRender: false };
+    pendingAttack: null, pendingTarget: null, deferredTurnRender: false, selectionKey: null };
+  /** Remembers the Characters-tab selection across panel reloads. */
+  function rememberCharacter(id) {
+    selectedCharacterId = id;
+    try {
+      if (id) localStorage.setItem(LAST_CHARACTER_KEY, id);
+      else localStorage.removeItem(LAST_CHARACTER_KEY);
+    } catch {}
+  }
   const logs = [];
   function setLog(message, kind = "info") {
     const time = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -862,8 +883,7 @@ function startPanelPage() {
       button.setAttribute("aria-pressed", String(item.id === selectedCharacterId));
       button.append(el("span", "character-choice-name", tokenName(item, sheet)), el("span", "character-choice-meta", meta));
       button.addEventListener("click", () => {
-        selectedCharacterId = item.id;
-        try { localStorage.setItem(LAST_CHARACTER_KEY, item.id); } catch {}
+        rememberCharacter(item.id);
         state.token = item;
         renderCharacters();
         renderCharacter();
@@ -1237,16 +1257,15 @@ function startPanelPage() {
       ]);
       state.order = buildOrder(items, state.role);
       state.characters = buildCharacterList(items, state.role);
-      const nextCharacterId = chooseCharacterId(state.characters, selectedCharacterId);
-      if (nextCharacterId !== selectedCharacterId) {
-        selectedCharacterId = nextCharacterId;
-        try {
-          if (selectedCharacterId) localStorage.setItem(LAST_CHARACTER_KEY, selectedCharacterId);
-          else localStorage.removeItem(LAST_CHARACTER_KEY);
-        } catch {}
-      }
-      const selectedCharacter = state.characters.find((item) => item.id === selectedCharacterId) || null;
       const selected = items.filter((i) => selection.includes(i.id) && isToken(i));
+      // Clicking a token on the map selects it in the Characters list (see pickFromSelection).
+      const pick = pickFromSelection(selected.map((i) => i.id), state.selectionKey,
+        { characterIds: state.characters.map((c) => c.id), pending: Boolean(state.pendingAttack) });
+      state.selectionKey = pick.key;
+      if (pick.id && pick.id !== selectedCharacterId) rememberCharacter(pick.id);
+      const nextCharacterId = chooseCharacterId(state.characters, selectedCharacterId);
+      if (nextCharacterId !== selectedCharacterId) rememberCharacter(nextCharacterId);
+      const selectedCharacter = state.characters.find((item) => item.id === selectedCharacterId) || null;
       const targetPick = state.pendingAttack
         ? selected.find((i) => i.id !== state.pendingAttack.attackerId)
         : null;
@@ -1344,7 +1363,7 @@ function startPanelPage() {
           await refreshScene();
           if (state.turn.active && state.turn.currentId) await focusTurnToken(state.turn.currentId);
         } else {
-          state.token = null; state.order = []; state.turn = { ...EMPTY_TURN };
+          state.token = null; state.order = []; state.turn = { ...EMPTY_TURN }; state.selectionKey = null;
           cancelTargeting(); renderCharacter(); renderTurns();
         }
       });
