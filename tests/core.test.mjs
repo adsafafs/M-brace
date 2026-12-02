@@ -18,6 +18,7 @@ import {
   formatActionLines,
   formatDamageParts,
   healthBarSpecs,
+  isToken,
   librarySheet,
   normalizeLibrary,
   normalizeSheet,
@@ -189,6 +190,25 @@ test("character list sorts tokens and preserves the remembered selection", () =>
   assert.equal(chooseCharacterId(playerList, "zed"), "zed");
   assert.equal(chooseCharacterId(playerList, "removed-token"), "aster");
   assert.equal(chooseCharacterId([], "removed-token"), null);
+});
+
+test("only CHARACTER/MOUNT-layer images, or anything already carrying a sheet, count as tokens", () => {
+  const map = { id: "map", type: "IMAGE", name: "Village Map", layer: "MAP", metadata: {} };
+  const prop = { id: "prop", type: "IMAGE", name: "Barrel", layer: "PROP", metadata: {} };
+  const hero = { id: "hero", type: "IMAGE", name: "Aster", layer: "CHARACTER", metadata: {} };
+  const mount = { id: "mount", type: "IMAGE", name: "Pony", layer: "MOUNT", metadata: {} };
+  const stattedProp = { id: "door", type: "IMAGE", name: "Door", layer: "PROP", metadata: { [SHEET_KEY]: { name: "Door", maxHp: 12, hp: 12 } } };
+  const shape = { id: "shape", type: "SHAPE", layer: "DRAWING", metadata: { [SHEET_KEY]: { name: "Nope", maxHp: 1 } } };
+  const attached = { id: "badge", type: "IMAGE", layer: "CHARACTER", attachedTo: "hero", metadata: {} };
+  assert.deepEqual([map, prop, hero, mount, stattedProp, shape, attached].map(isToken), [false, false, true, true, true, false, false]);
+  // The scene map and unsheeted props never appear in the Characters list.
+  assert.deepEqual(buildCharacterList([map, prop, hero, mount, stattedProp, shape], "GM").map(({ id }) => id), ["hero", "door", "mount"]);
+  // Nor in initiative, even if flagged; a flagged character still rolls in.
+  const flagged = [
+    { ...map, metadata: { [INITIATIVE_KEY]: { initiative: 20 } } },
+    { ...hero, metadata: { [INITIATIVE_KEY]: { initiative: 5 }, [SHEET_KEY]: { name: "Aster", hp: 3, maxHp: 3, ac: 10 } } },
+  ];
+  assert.deepEqual(buildOrder(flagged, "GM").map(({ id }) => id), ["hero"]);
 });
 
 test("turn order is sorted by initiative and includes privacy-aware sheet stats", () => {
