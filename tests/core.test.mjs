@@ -13,6 +13,7 @@ import {
   attackVfxSpec,
   buildCharacterList,
   buildOrder,
+  characterSwitchCancelsTargeting,
   chooseCharacterId,
   expandBounds,
   findLibraryEntry,
@@ -212,6 +213,22 @@ test("a changed single-token map selection picks that character; nothing else do
   assert.deepEqual(pickFromSelection(["goblin"], "boar", { characterIds: ids, pending: true }), { id: null, key: "goblin" });
   // Null/undefined selections are tolerated.
   assert.deepEqual(pickFromSelection(null, null), { id: null, key: "" });
+});
+
+test("switching to a different character cancels a pending target selection; re-choosing the same one does not", () => {
+  const waitingForTarget = { attack: { name: "Bite" }, attackerId: "goblin", attackerName: "Goblin" };
+  const waitingForAc = { pending: waitingForTarget, target: { id: "statue" } };
+  // Picking another character in the list while an action waits for its target or AC.
+  assert.equal(characterSwitchCancelsTargeting("boar", "goblin", waitingForTarget), true);
+  assert.equal(characterSwitchCancelsTargeting("boar", "goblin", waitingForAc), true);
+  // Clicking the already-chosen character again is not a switch.
+  assert.equal(characterSwitchCancelsTargeting("goblin", "goblin", waitingForTarget), false);
+  // The attacker's token leaving the scene (fallback pick, possibly none) also drops the prompt.
+  assert.equal(characterSwitchCancelsTargeting("aster", "goblin", waitingForTarget), true);
+  assert.equal(characterSwitchCancelsTargeting(null, "goblin", waitingForTarget), true);
+  // Switching while nothing is pending is just a switch.
+  assert.equal(characterSwitchCancelsTargeting("boar", "goblin", null), false);
+  assert.equal(characterSwitchCancelsTargeting("boar", "goblin", undefined), false);
 });
 
 test("attack vfx ring is red for hits, bigger for crits, grey for misses, green for heals, absent otherwise", () => {
