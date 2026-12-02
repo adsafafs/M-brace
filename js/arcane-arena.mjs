@@ -808,6 +808,64 @@ export async function registerContextMenus() {
     },
   });
 }
+// ------------------------------- attack vfx (a brief ring under the target)
+/**
+ * Every resolved action flashes a ring under its target: red for a hit, a
+ * larger red for a crit, grey for a miss or fumble, green for healing. The ring
+ * is an Owlbear interaction — rendered on every client with interpolation and
+ * never written to the scene — that shrinks into the token and then stops.
+ * It sits on the DRAWING layer, i.e. *under* the token, so it vanishes behind
+ * the art as it collapses.
+ */
+const ATTACK_VFX = Object.freeze({
+  duration: 480, // ms
+  frame: 32, // ms between updates (~30 fps)
+  endScale: 0.15,
+  fillOpacity: 0.3, strokeOpacity: 0.95,
+  colors: Object.freeze({ hit: "#e5584f", crit: "#ff5f55", miss: "#9aa0ad", fumble: "#9aa0ad", heal: "#54c17b" }),
+});
+/** Ring geometry for an outcome given the target's bounds, or null when the outcome has no effect. */
+export function attackVfxSpec(outcome, bounds = {}) {
+  const color = ATTACK_VFX.colors[outcome];
+  if (!color) return null;
+  const w = Number(bounds.width) || 0, h = Number(bounds.height) || 0;
+  const size = clamp(Math.round(Math.max(w, h) * (outcome === "crit" ? 2 : 1.6)), 48, 600);
+  return { color, size, stroke: outcome === "crit" ? 4 : 3, endScale: ATTACK_VFX.endScale };
+}
+/** Ease-in shrink used by the animation: 1 at t=0, endScale at t=1 (t clamped). */
+export function vfxScaleAt(t, endScale = ATTACK_VFX.endScale) {
+  const k = clamp(Number(t) || 0, 0, 1);
+  return Math.round((1 - (1 - endScale) * k * k) * 1000) / 1000;
+}
+let vfxSeq = 0;
+async function playAttackVfx(target, outcome) {
+  if (!OBR?.interaction?.startItemInteraction || !buildShape || !target?.id) return;
+  // Hidden targets get no ring: interactions are shown to everyone, so it would give the position away.
+  if (target.visible === false) return;
+  let stop = null;
+  try {
+    const bounds = await OBR.scene.items.getItemBounds([target.id]);
+    const spec = attackVfxSpec(outcome, bounds);
+    if (!spec) return;
+    const ring = buildShape()
+      .id(`${ID}/vfx/${Date.now().toString(36)}-${vfxSeq++}`).name(`${outcome} vfx`)
+      .shapeType("CIRCLE").position(bounds.center).width(spec.size).height(spec.size)
+      .fillColor(spec.color).fillOpacity(ATTACK_VFX.fillOpacity)
+      .strokeColor(spec.color).strokeOpacity(ATTACK_VFX.strokeOpacity).strokeWidth(spec.stroke)
+      .layer("DRAWING").locked(true).disableHit(true).build();
+    const [update, stopInteraction] = await OBR.interaction.startItemInteraction(ring);
+    stop = stopInteraction;
+    const started = Date.now();
+    for (;;) {
+      await new Promise((resolve) => setTimeout(resolve, ATTACK_VFX.frame));
+      const t = clamp((Date.now() - started) / ATTACK_VFX.duration, 0, 1);
+      const s = vfxScaleAt(t, spec.endScale);
+      update((item) => { item.scale = { x: s, y: s }; });
+      if (t >= 1) break;
+    }
+  } catch (err) { warn("attack vfx failed", err); }
+  finally { try { stop?.(); } catch {} }
+}
 // ------------------------------- combat panel page
 function startPanelPage() {
   injectStyles("aa-panel-extra-styles", `
@@ -1205,6 +1263,7 @@ function startPanelPage() {
     const isPrivate = state.role !== "GM" && sheet?.playersSeeStats === false;
     const acLabel = sheet ? (isPrivate ? "hidden" : String(ac)) : (acOverride !== null ? String(ac) : "");
     const { outcome, rollText, amount, damageText } = rollAttackOutcome(attack, ac, acLabel);
+    playAttackVfx(target, outcome).catch((err) => warn("attack vfx failed", err));
     const update = sheet && amount > 0
       ? await mutateSheet(target.id, [{ op: attack.kind === "heal" ? "heal" : "damage", n: amount }])
       : { status: "none" };

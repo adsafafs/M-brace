@@ -10,6 +10,7 @@ import {
   applyDamage,
   applyHealing,
   applySheetOps,
+  attackVfxSpec,
   buildCharacterList,
   buildOrder,
   chooseCharacterId,
@@ -32,6 +33,7 @@ import {
   sheetForToken,
   shouldFocusTurn,
   upsertLibraryEntry,
+  vfxScaleAt,
 } from "../js/arcane-arena.mjs";
 
 test("dice parser accepts flat and multi-die expressions", () => {
@@ -210,6 +212,29 @@ test("a changed single-token map selection picks that character; nothing else do
   assert.deepEqual(pickFromSelection(["goblin"], "boar", { characterIds: ids, pending: true }), { id: null, key: "goblin" });
   // Null/undefined selections are tolerated.
   assert.deepEqual(pickFromSelection(null, null), { id: null, key: "" });
+});
+
+test("attack vfx ring is red for hits, bigger for crits, grey for misses, green for heals, absent otherwise", () => {
+  const bounds = { width: 150, height: 150, center: { x: 10, y: 20 } };
+  assert.deepEqual(attackVfxSpec("hit", bounds), { color: "#e5584f", size: 240, stroke: 3, endScale: 0.15 });
+  assert.deepEqual(attackVfxSpec("crit", bounds), { color: "#ff5f55", size: 300, stroke: 4, endScale: 0.15 });
+  assert.deepEqual([attackVfxSpec("miss", bounds).color, attackVfxSpec("fumble", bounds).color], ["#9aa0ad", "#9aa0ad"]);
+  assert.deepEqual(attackVfxSpec("heal", bounds), { color: "#54c17b", size: 240, stroke: 3, endScale: 0.15 });
+  // Sized from the larger bounds side, clamped for tiny and huge tokens; unknown outcomes get nothing.
+  assert.equal(attackVfxSpec("hit", { width: 100, height: 180 }).size, 288);
+  assert.equal(attackVfxSpec("hit", { width: 10, height: 10 }).size, 48);
+  assert.equal(attackVfxSpec("crit", { width: 9000 }).size, 600);
+  assert.equal(attackVfxSpec("hit", {}).size, 48);
+  assert.equal(attackVfxSpec("manual", bounds), null);
+  assert.equal(attackVfxSpec(undefined, bounds), null);
+  // The shrink eases in: full size at the start, endScale at the end, monotonic, clamped outside 0..1.
+  assert.equal(vfxScaleAt(0), 1);
+  assert.equal(vfxScaleAt(1), 0.15);
+  assert.equal(vfxScaleAt(-3), 1);
+  assert.equal(vfxScaleAt(2), 0.15);
+  const frames = [0, 0.25, 0.5, 0.75, 1].map((t) => vfxScaleAt(t));
+  assert.ok(frames.every((v, i) => i === 0 || v < frames[i - 1]), "scale decreases every frame");
+  assert.ok(frames[0] - frames[1] < frames[2] - frames[3], "shrinks slowly at first, faster later");
 });
 
 test("only CHARACTER/MOUNT-layer images, or anything already carrying a sheet, count as tokens", () => {

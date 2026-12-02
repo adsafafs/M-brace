@@ -52,9 +52,17 @@ order or is deleted.
 The rules code only handles d20 attacks, simple damage expressions, HP, healing
 and turn order. Saving throws are manual actions. When the active turn changes,
 each client pans to and selects the active token for a local map highlight. The
-extension does not create shared map overlays, run background intervals, use
+extension does not create persisted shared map overlays, run background intervals, use
 external libraries, or require an application build step. The only vendor file
 is the Owlbear SDK.
+
+Resolved actions also flash a short-lived ring under the target (see the
+**attack vfx** section): a `CIRCLE` shape on the `DRAWING` layer — so it sits
+under the token — driven by `OBR.interaction.startItemInteraction`, which
+renders it on every client with interpolation and never writes it to the scene.
+`attackVfxSpec()` / `vfxScaleAt()` are the pure geometry and easing; the
+animation is a ~0.5 s self-terminating timer, not an interval. Hidden targets
+get no ring, because interactions are shown to everyone.
 
 The one map decoration is the HP bar: the background page draws three local
 attachments under every token with a sheet—a track, an inset fill and a
