@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   INITIATIVE_KEY,
+  LIBRARY_KEY,
+  MAX_LIBRARY_ENTRIES,
   SHEET_KEY,
   TURN_KEY,
   advance,
@@ -12,15 +14,22 @@ import {
   buildOrder,
   chooseCharacterId,
   expandBounds,
+  findLibraryEntry,
   formatActionLines,
   formatDamageParts,
   healthBarSpecs,
+  librarySheet,
+  normalizeLibrary,
   normalizeSheet,
   parseActionLines,
   parseDice,
+  parseSheetJson,
   readTurn,
+  removeLibraryEntry,
   rollDamage,
+  sheetForToken,
   shouldFocusTurn,
+  upsertLibraryEntry,
 } from "../js/arcane-arena.mjs";
 
 test("dice parser accepts flat and multi-die expressions", () => {
@@ -262,4 +271,62 @@ test("health bar stacks a track, a proportional inset fill and a centred current
   // Hidden tokens keep hidden bars; everything stays attached to the token.
   const [hiddenBg] = healthBarSpecs({ ...token, visible: false }, normalizeSheet({ maxHp: 30, hp: 30 }), 150);
   assert.deepEqual([hiddenBg.visible, hiddenBg.tokenId], [false, "boar"]);
+});
+
+test("library entries are stored at full health and applied under the token's name", () => {
+  assert.equal(LIBRARY_KEY, "rodeo.arcanearena.combat/library");
+  const entry = librarySheet({ name: "Goblin", maxHp: 21, hp: 4, tempHp: 5, ac: 15, attacks: [] });
+  assert.deepEqual([entry.hp, entry.maxHp, entry.tempHp], [21, 21, 0]);
+  const applied = sheetForToken(entry, { name: "Goblin 2", text: { plainText: "label is ignored when named" } });
+  assert.deepEqual([applied.name, applied.hp, applied.maxHp, applied.ac, applied.playersSeeStats], ["Goblin 2", 21, 21, 15, true]);
+  assert.equal(sheetForToken(entry, { name: "" }).name, "Goblin");
+  assert.equal(sheetForToken(entry, { text: { plainText: "Label" } }).name, "Label");
+  assert.equal(sheetForToken(entry, null).name, "Goblin");
+  const hidden = sheetForToken(librarySheet({ name: "Spy", maxHp: 9, playersSeeStats: false }), { name: "Spy" });
+  assert.equal(hidden.playersSeeStats, false);
+});
+
+test("library upserts by id or name, removes, normalizes junk, and refuses to overflow", () => {
+  let seq = 0;
+  const newId = () => `lib-${++seq}`;
+  assert.deepEqual(normalizeLibrary(null), { version: 1, entries: [] });
+  // Bare lists and wrappers without entries are not a library.
+  assert.deepEqual(normalizeLibrary([{ id: "x", name: "Bare" }]).entries, []);
+  assert.deepEqual(normalizeLibrary({ version: 1 }).entries, []);
+
+  const goblin = { name: "Goblin", maxHp: 7, ac: 15, hp: 1 };
+  const first = upsertLibraryEntry(normalizeLibrary(null), goblin, { newId });
+  assert.deepEqual([first.replaced, first.entry.id, first.entry.sheet.hp, first.library.entries.length], [false, "lib-1", 7, 1]);
+  // Same name (any case/whitespace) updates in place instead of duplicating.
+  const renamed = upsertLibraryEntry(first.library, { ...goblin, name: "  goblin ", maxHp: 9 }, { newId });
+  assert.deepEqual([renamed.replaced, renamed.entry.id, renamed.entry.sheet.name, renamed.entry.sheet.maxHp], [true, "lib-1", "goblin", 9]);
+  assert.deepEqual(renamed.library.entries, [{ id: "lib-1", sheet: renamed.entry.sheet }]);
+  const other = upsertLibraryEntry(renamed.library, { name: "Orc", maxHp: 12 }, { newId });
+  assert.deepEqual(other.library.entries.map((e) => e.id), ["lib-1", "lib-2"]);
+  // An explicit id wins over the name match.
+  const byId = upsertLibraryEntry(other.library, { name: "goblin", maxHp: 30 }, { replaceId: "lib-2", newId });
+  assert.deepEqual([byId.replaced, byId.entry.id, byId.entry.sheet.name, byId.library.entries.length], [true, "lib-2", "goblin", 2]);
+  assert.deepEqual(byId.library.entries.map((e) => [e.id, e.sheet.name, e.sheet.maxHp]), [["lib-1", "goblin", 9], ["lib-2", "goblin", 30]]);
+  assert.deepEqual([findLibraryEntry(byId.library, { id: "lib-2" }).sheet.maxHp, findLibraryEntry(byId.library, { name: "GOBLIN" }).sheet.maxHp], [30, 9]);
+  assert.equal(findLibraryEntry(byId.library, { id: "nope", name: "nope" }), null);
+
+  const removed = removeLibraryEntry(byId.library, "lib-1");
+  assert.deepEqual(removed.entries.map((e) => e.sheet.name), ["goblin"]);
+  assert.equal(removeLibraryEntry(removed, "missing").entries.length, 1);
+
+  // Normalization drops junk, repairs missing ids from the raw position, dedupes repeated ones and keeps order.
+  const messy = normalizeLibrary({ version: 1, entries: [
+    null, "text", { id: "a", sheet: { name: "A", maxHp: 3 } }, { id: "a", sheet: { name: "Duplicate id" } },
+    { sheet: { name: "No id" } }, { id: "bad", sheet: null }, { id: "", sheet: { name: "x".repeat(60), hp: 2, maxHp: 5 } },
+  ] });
+  assert.deepEqual(messy.entries.map((e) => [e.id, e.sheet.name, e.sheet.hp]), [["a", "A", 3], ["entry-5", "No id", 10], ["entry-7", "x".repeat(48), 5]]);
+
+  const full = { entries: Array.from({ length: MAX_LIBRARY_ENTRIES + 5 }, (_, i) => ({ id: `e${i}`, sheet: { name: `N${i}` } })) };
+  assert.equal(normalizeLibrary(full).entries.length, MAX_LIBRARY_ENTRIES);
+  assert.throws(() => upsertLibraryEntry(full, { name: "New" }), /full/);
+  assert.equal(upsertLibraryEntry(full, { name: "n3", maxHp: 44 }).entry.sheet.maxHp, 44);
+
+  // JSON pasted into the library (same format as the editor export) becomes an entry.
+  const fromJson = upsertLibraryEntry(null, parseSheetJson('{"name":"Orc","maxHp":12,"hp":3,"ac":13}'), { newId });
+  assert.deepEqual([fromJson.entry.sheet.name, fromJson.entry.sheet.hp], ["Orc", 12]);
 });

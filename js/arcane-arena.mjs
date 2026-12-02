@@ -10,6 +10,8 @@
  *   sheet; editor ops are absolute sets diffed vs. the loaded sheet.
  * - Broadcast sheet-ops carry a requestId (deduped via APPLIED_KEY);
  *   initiative ops are idempotent by construction.
+ * - The statblock library is per player: only the local user's player metadata
+ *   is read or written; applying an entry reuses the sheet write path.
  */
 let OBR = null;
 let isImage = (item) => item?.type === "IMAGE";
@@ -34,6 +36,9 @@ export const INITIATIVE_KEY = `${ID}/initiative`;
 export const TURN_KEY = `${ID}/turn`;
 export const CHANNEL = `${ID}/events`;
 export const STATBLOCK_POPOVER_ID = `${ID}/popover/statblock`;
+export const LIBRARY_POPOVER_ID = `${ID}/popover/library`;
+export const LIBRARY_KEY = `${ID}/library`;
+export const MAX_LIBRARY_ENTRIES = 64;
 export const LAST_CHARACTER_KEY = `${ID}/last-character`;
 export const EMPTY_TURN = Object.freeze({ active: false, round: 0, currentId: null });
 export const STATBLOCK_URL = new URL("../statblock.html", import.meta.url).href;
@@ -463,6 +468,86 @@ export async function getItem(tokenId) {
     return items?.[0] || null;
   } catch { return null; }
 }
+// ------------------------------- statblock library (one per player)
+// The library is the user's own list of reusable sheets. It lives in player
+// metadata, so each client reads and writes only its own copy; applying an
+// entry to a token goes through the normal sheet-op path (GM applies, players
+// ask the GM). Pure helpers first; the two OBR calls sit at the bottom.
+/** A stored entry is always at full health with a trimmed name — applying it starts a fresh creature. */
+export function librarySheet(sheet) {
+  const s = normalizeSheet(sheet);
+  return normalizeSheet({ ...s, name: s.name.trim() || "Unnamed", hp: s.maxHp, tempHp: 0 });
+}
+/** Accepts `{ version, entries: [{ id, sheet }] }`; anything malformed is dropped, never thrown on. */
+export function normalizeLibrary(raw) {
+  const list = Array.isArray(raw?.entries) ? raw.entries : [];
+  const seen = new Set();
+  const entries = [];
+  for (const [index, entry] of list.entries()) {
+    if (!isPlainObject(entry) || !isPlainObject(entry.sheet) || entries.length >= MAX_LIBRARY_ENTRIES) continue;
+    let sheet;
+    try { sheet = librarySheet(entry.sheet); } catch { continue; }
+    const id = (typeof entry.id === "string" && entry.id.trim() ? entry.id.trim() : `entry-${index + 1}`).slice(0, 64);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    entries.push({ id, sheet });
+  }
+  return { version: 1, entries };
+}
+const sameName = (a, b) => String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
+/** Index of the entry with this id, else the first with this name, else -1. */
+const libraryEntryIndex = (entries, { id = null, name = null }) => {
+  const byId = id === null ? -1 : entries.findIndex((e) => e.id === id);
+  return byId >= 0 ? byId : name === null ? -1 : entries.findIndex((e) => sameName(e.sheet.name, name));
+};
+export function findLibraryEntry(library, { id = null, name = null } = {}) {
+  const entries = normalizeLibrary(library).entries;
+  const i = libraryEntryIndex(entries, { id, name });
+  return i >= 0 ? entries[i] : null;
+}
+/** Add a sheet, or replace the entry with this id / the same name. Throws when the library is full. */
+export function upsertLibraryEntry(library, sheet, { replaceId = null, newId = newRequestId } = {}) {
+  const clean = librarySheet(sheet);
+  const lib = normalizeLibrary(library);
+  const i = libraryEntryIndex(lib.entries, { id: replaceId, name: clean.name });
+  if (i >= 0) {
+    const entry = { id: lib.entries[i].id, sheet: clean };
+    const entries = lib.entries.slice();
+    entries[i] = entry;
+    return { library: normalizeLibrary({ ...lib, entries }), entry, replaced: true };
+  }
+  if (lib.entries.length >= MAX_LIBRARY_ENTRIES) {
+    throw new Error(`The library is full (${MAX_LIBRARY_ENTRIES} entries). Remove one first.`);
+  }
+  const entry = { id: String(newId()).slice(0, 64), sheet: clean };
+  return { library: normalizeLibrary({ ...lib, entries: [...lib.entries, entry] }), entry, replaced: false };
+}
+export function removeLibraryEntry(library, id) {
+  const lib = normalizeLibrary(library);
+  return normalizeLibrary({ ...lib, entries: lib.entries.filter((e) => e.id !== id) });
+}
+/** The sheet written onto a token: the entry's numbers and visibility, the token's name, full health. */
+export function sheetForToken(sheet, token) {
+  const base = librarySheet(sheet);
+  const name = String(token?.name || token?.text?.plainText || "").trim() || base.name;
+  return normalizeSheet({ ...base, name });
+}
+async function loadLibrary() {
+  try { return normalizeLibrary((await OBR?.player?.getMetadata?.())?.[LIBRARY_KEY]); }
+  catch { return normalizeLibrary(null); }
+}
+async function storeLibrary(library) {
+  const clean = normalizeLibrary(library);
+  await OBR.player.setMetadata({ [LIBRARY_KEY]: clean });
+  return clean;
+}
+/** Tell this user's other extension pages (panel, editor) that the library changed. */
+function signalLibraryChanged() {
+  try {
+    const p = OBR?.broadcast?.sendMessage?.(CHANNEL, { type: "library-changed" }, { destination: "ALL" });
+    p?.catch?.(() => {});
+  } catch {}
+}
 // ------------------------------- initiative and turns
 export const tokenName = (item, sheet = sheetFromItem(item)) =>
   sheet?.name || item?.name || item?.text?.plainText || "Unnamed";
@@ -631,12 +716,8 @@ async function repairTurnInner(items) {
 }
 // ------------------------------- Owlbear context menus
 const asset = (path) => new URL(path, import.meta.url).href;
-export async function openStatblock(tokenId, anchorElementId = null) {
-  const popover = {
-    id: STATBLOCK_POPOVER_ID,
-    url: `${STATBLOCK_URL}?token=${encodeURIComponent(tokenId)}`,
-    width: 360, height: 590,
-  };
+async function openPopover(id, url, anchorElementId = null) {
+  const popover = { id, url, width: 360, height: 590 };
   if (anchorElementId) {
     Object.assign(popover, {
       anchorElementId, anchorReference: "ELEMENT",
@@ -645,6 +726,13 @@ export async function openStatblock(tokenId, anchorElementId = null) {
     });
   }
   await OBR.popover.open(popover);
+}
+export async function openStatblock(tokenId, anchorElementId = null) {
+  await openPopover(STATBLOCK_POPOVER_ID, `${STATBLOCK_URL}?token=${encodeURIComponent(tokenId)}`, anchorElementId);
+}
+/** Open the statblock editor on a library entry instead of a token. */
+export async function openLibraryEntry(entryId, anchorElementId = null) {
+  await openPopover(LIBRARY_POPOVER_ID, `${STATBLOCK_URL}?library=${encodeURIComponent(entryId)}`, anchorElementId);
 }
 const tokenFilter = [
   { key: "layer", value: "CHARACTER", coordinator: "||" },
@@ -719,11 +807,14 @@ function startPanelPage() {
     clearOrder: $("clear-order"), turnList: $("turn-list"), turnTableHead: $("turn-table-head"), targeting: $("targeting"),
     targetingText: $("targeting-text"), acPrompt: $("ac-prompt"), targetAc: $("target-ac"),
     cancelTarget: $("cancel-target"), confirmAc: $("confirm-ac"), editSheet: $("edit-sheet"), addSelected: $("add-selected"),
+    libraryList: $("library-list"), libraryStatus: $("library-status"), libraryName: $("library-name"),
+    librarySaveCurrent: $("library-save-current"), libraryJson: $("library-json"), libraryAddJson: $("library-add-json"),
+    libraryImportFile: $("library-import-file"), libraryFile: $("library-file"),
   };
   if (!ui.connection || !ui.turnList || !ui.combatLog || !ui.characterList) { warn("Panel DOM missing critical elements"); return; }
   let selectedCharacterId = null;
   try { selectedCharacterId = localStorage.getItem(LAST_CHARACTER_KEY); } catch {}
-  const state = { role: "PLAYER", token: null, characters: [], order: [], turn: { ...EMPTY_TURN },
+  const state = { role: "PLAYER", token: null, characters: [], order: [], turn: { ...EMPTY_TURN }, library: normalizeLibrary(null),
     pendingAttack: null, pendingTarget: null, deferredTurnRender: false };
   const logs = [];
   function setLog(message, kind = "info") {
@@ -779,6 +870,7 @@ function startPanelPage() {
   function renderCharacter() {
     ui.selectionEmpty?.classList.toggle("hidden", Boolean(state.token));
     ui.selectionCard?.classList.toggle("hidden", !state.token);
+    renderLibrarySaveRow();
     if (!state.token) return;
     const sheet = sheetFromItem(state.token);
     const isPrivate = Boolean(sheet && state.role !== "GM" && sheet.playersSeeStats === false);
@@ -829,6 +921,129 @@ function startPanelPage() {
       });
       ui.attacks?.append(btn);
     }
+  }
+  // ---- library tab
+  function setLibraryStatus(message, type = "") {
+    if (!ui.libraryStatus) return;
+    ui.libraryStatus.textContent = message || "";
+    ui.libraryStatus.className = `status ${type}`.trim();
+  }
+  /** Mirrors the Characters-tab selection into the "save as" row. */
+  function renderLibrarySaveRow() {
+    const sheet = state.token ? sheetFromItem(state.token) : null;
+    const canSave = Boolean(sheet) && (state.role === "GM" || sheet.playersSeeStats !== false);
+    if (ui.librarySaveCurrent) {
+      ui.librarySaveCurrent.disabled = !canSave;
+      ui.librarySaveCurrent.title = canSave ? `Save ${sheet.name} (selected in Characters) to the library`
+        : "Select a character with a visible statblock in the Characters tab first";
+    }
+    if (ui.libraryName && sheet && (!ui.libraryName.value.trim() || ui.libraryName.dataset.auto === "1")) {
+      ui.libraryName.value = sheet.name;
+      ui.libraryName.dataset.auto = "1";
+    }
+  }
+  function renderLibraryList() {
+    const list = ui.libraryList;
+    if (!list) return;
+    const entries = [...state.library.entries].sort((a, b) => a.sheet.name.localeCompare(b.sheet.name));
+    if (!entries.length) {
+      list.className = "library-list empty";
+      list.textContent = "Library is empty. Save a character or add JSON to get started.";
+      return;
+    }
+    list.className = "library-list";
+    list.replaceChildren(...entries.map((entry) => {
+      const row = el("div", "library-row");
+      const n = entry.sheet.attacks.length;
+      const copy = el("div", "library-copy");
+      copy.append(
+        el("strong", "library-name", entry.sheet.name),
+        el("span", "library-meta",
+          `HP ${entry.sheet.maxHp} · AC ${entry.sheet.ac} · INIT ${formatMod(entry.sheet.initiativeBonus)} · ${n} action${n === 1 ? "" : "s"}`),
+      );
+      row.append(copy);
+      const actions = el("div", "library-actions");
+      const apply = el("button", "button small primary", "Apply");
+      apply.type = "button";
+      apply.title = "Give this statblock (at full health) to the tokens selected on the map";
+      apply.addEventListener("click", () => applyLibraryEntry(entry).catch(() => setLibraryStatus("Could not apply that statblock.", "error")));
+      const edit = el("button", "button small", "Edit");
+      edit.type = "button";
+      edit.title = "Edit this library entry";
+      edit.addEventListener("click", () => openLibraryEntry(entry.id).catch(() => setLibraryStatus("Could not open the editor.", "error")));
+      const remove = el("button", "button small quiet", "Remove");
+      remove.type = "button";
+      remove.title = `Remove ${entry.sheet.name} from the library`;
+      remove.addEventListener("click", () => removeLibraryEntryUi(entry, row, remove));
+      actions.append(apply, edit, remove);
+      row.append(actions);
+      return row;
+    }));
+  }
+  async function reloadLibrary() {
+    state.library = await loadLibrary();
+    renderLibraryList();
+  }
+  async function saveCurrentToLibrary() {
+    const sheet = state.token ? sheetFromItem(state.token) : null;
+    if (!sheet || (state.role !== "GM" && sheet.playersSeeStats === false)) {
+      return setLibraryStatus("Select a character with a visible statblock in the Characters tab first.", "warn");
+    }
+    const name = (ui.libraryName?.value.trim() || sheet.name).slice(0, 48);
+    try {
+      const { library, replaced } = upsertLibraryEntry(await loadLibrary(), { ...sheet, name });
+      state.library = await storeLibrary(library);
+      renderLibraryList();
+      setLibraryStatus(replaced ? `Updated “${name}” in the library.` : `Saved “${name}” to the library.`, "ok");
+    } catch (err) { setLibraryStatus(err.message || "Could not save to the library.", "error"); }
+  }
+  async function addJsonToLibrary(raw) {
+    try {
+      const sheet = parseSheetJson(raw);
+      const { library, replaced } = upsertLibraryEntry(await loadLibrary(), sheet);
+      state.library = await storeLibrary(library);
+      renderLibraryList();
+      if (ui.libraryJson) ui.libraryJson.value = "";
+      setLibraryStatus(replaced ? `Updated “${sheet.name}” from JSON.` : `Added “${sheet.name}” from JSON.`, "ok");
+    } catch (err) { setLibraryStatus(err.message || "Could not import that JSON.", "error"); }
+  }
+  async function removeLibraryEntryUi(entry, row, button) {
+    // Two clicks to delete: the first arms the button for a few seconds.
+    if (row.dataset.confirm !== "1") {
+      row.dataset.confirm = "1";
+      row.classList.add("confirm");
+      button.textContent = "Really remove?";
+      button.classList.replace("quiet", "danger");
+      setTimeout(() => {
+        if (!row.isConnected || row.dataset.confirm !== "1") return;
+        row.dataset.confirm = "";
+        row.classList.remove("confirm");
+        button.textContent = "Remove";
+        button.classList.replace("danger", "quiet");
+      }, 4000);
+      return;
+    }
+    try {
+      state.library = await storeLibrary(removeLibraryEntry(await loadLibrary(), entry.id));
+      renderLibraryList();
+      setLibraryStatus(`Removed “${entry.sheet.name}” from the library.`, "ok");
+    } catch (err) { setLibraryStatus(err.message || "Could not remove that entry.", "error"); }
+  }
+  async function applyLibraryEntry(entry) {
+    const sel = await OBR.player.getSelection().catch(() => []);
+    const tokens = (await OBR.scene.items.getItems((i) => sel.includes(i.id) && isImage(i) && !i.attachedTo))
+      .filter((t) => state.role === "GM" || sheetFromItem(t)?.playersSeeStats !== false);
+    if (!tokens.length) {
+      return setLibraryStatus("Select one or more tokens on the map first (tokens with private statblocks are skipped).", "warn");
+    }
+    const results = [];
+    for (const token of tokens) results.push(await mutateSheet(token.id, [{ op: "replace", sheet: sheetForToken(entry.sheet, token) }]));
+    const names = tokens.map((t) => sheetForToken(entry.sheet, t).name);
+    const applied = results.filter((r) => r.status === "applied").length;
+    const pending = results.filter((r) => r.status === "pending").length;
+    if (applied) setLibraryStatus(`Applied ${entry.sheet.name} to ${names.join(", ")} at full health.`, "ok");
+    else if (pending) setLibraryStatus(`Sent to the GM: ${entry.sheet.name} for ${names.join(", ")}.`, "warn");
+    else setLibraryStatus("Could not apply that statblock.", "error");
   }
   function createInitInput(entry) {
     const input = el("input", "aa-init-input");
@@ -1061,7 +1276,20 @@ function startPanelPage() {
       btn.addEventListener("click", () => {
         document.querySelectorAll(".tab-button").forEach((b) => b.classList.toggle("active", b === btn));
         document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.id === `tab-${btn.dataset.tab}`));
+        // The editor popover may have changed the library while this tab was hidden.
+        if (btn.dataset.tab === "library") reloadLibrary().catch(() => {});
       });
+    });
+    ui.libraryName?.addEventListener("input", () => { ui.libraryName.dataset.auto = "0"; });
+    ui.librarySaveCurrent?.addEventListener("click", () => saveCurrentToLibrary().catch(() => setLibraryStatus("Could not save to the library.", "error")));
+    ui.libraryAddJson?.addEventListener("click", () => addJsonToLibrary(ui.libraryJson?.value ?? "").catch(() => setLibraryStatus("Could not import that JSON.", "error")));
+    ui.libraryImportFile?.addEventListener("click", () => ui.libraryFile?.click());
+    ui.libraryFile?.addEventListener("change", async () => {
+      const file = ui.libraryFile.files?.[0];
+      ui.libraryFile.value = "";
+      if (!file) return;
+      try { await addJsonToLibrary(await file.text()); }
+      catch { setLibraryStatus("Could not read that file.", "error"); }
     });
     ui.addSelected?.addEventListener("click", () => addSelected().catch(() => setLog("Could not add selected tokens.")));
     ui.startCombat?.addEventListener("click", () => applyTurnOp("start").catch(() => setLog("Could not start combat.")));
@@ -1091,6 +1319,10 @@ function startPanelPage() {
         state.role = p.role || state.role;
         if (ui.connection) ui.connection.textContent = state.role === "GM" ? "GM" : "Connected";
         refreshScene();
+        reloadLibrary().catch(() => {});
+      });
+      OBR.broadcast?.onMessage?.(CHANNEL, ({ data }) => {
+        if (data?.type === "library-changed") reloadLibrary().catch(() => {});
       });
       OBR.scene?.items?.onChange?.(refreshScene);
       OBR.scene?.onMetadataChange?.(updateTurn);
@@ -1106,7 +1338,7 @@ function startPanelPage() {
       });
     }
     renderLog();
-    await refreshScene();
+    await Promise.all([refreshScene(), reloadLibrary().catch(() => {})]);
     if (state.turn.active && state.turn.currentId) await focusTurnToken(state.turn.currentId);
   });
 }
@@ -1127,7 +1359,11 @@ function startEditorPage() {
       background: rgba(0,0,0,0.18); color: inherit; resize: vertical; }
     body.light .aa-json-box { background: rgba(255,255,255,0.75); }
   `);
-  const tokenId = new URLSearchParams(location.search).get("token");
+  const params = new URLSearchParams(location.search);
+  const tokenId = params.get("token");
+  // ?library=<entry id> edits a library entry instead of a token's sheet.
+  const libraryId = params.get("library");
+  const libraryMode = Boolean(libraryId);
   const ui = {
     name: $("sheet-name"), hp: $("sheet-hp"), maxHp: $("sheet-max-hp"), tempHp: $("sheet-temp-hp"),
     ac: $("sheet-ac"), initiative: $("sheet-initiative"), public: $("sheet-public"),
@@ -1397,6 +1633,14 @@ function startEditorPage() {
     state.saving = true;
     try {
       const sheet = readFormSheet(false);
+      if (libraryMode) {
+        const { library, entry } = upsertLibraryEntry(await loadLibrary(), sheet, { replaceId: libraryId });
+        await storeLibrary(library);
+        state.originalSheet = entry.sheet;
+        setStatus(`Saved “${entry.sheet.name}” to the library.`, "ok");
+        signalLibraryChanged();
+        return;
+      }
       let ops;
       if (!state.hadSheet || !state.originalSheet) ops = [{ op: "replace", sheet }];
       else {
@@ -1417,6 +1661,15 @@ function startEditorPage() {
     finally { state.saving = false; }
   }
   async function remove() {
+    if (libraryMode) {
+      try {
+        await storeLibrary(removeLibraryEntry(await loadLibrary(), libraryId));
+        setStatus("Removed from the library.", "ok");
+        signalLibraryChanged();
+        disableEditor();
+      } catch { setStatus("Could not remove this library entry.", "error"); }
+      return;
+    }
     const res = await mutateSheet(tokenId, [{ op: "remove" }]);
     if (res.status === "applied") { state.originalSheet = null; state.hadSheet = false; setStatus("Statblock removed.", "ok"); }
     else if (res.status === "pending") setStatus("Remove request sent to the GM.", "warn");
@@ -1449,6 +1702,16 @@ function startEditorPage() {
     mountJsonTools();
     OBR.theme?.onChange?.(syncTheme);
     await syncTheme();
+    if (libraryMode) {
+      const entry = findLibraryEntry(await loadLibrary(), { id: libraryId });
+      if (!entry) { setStatus("This library entry no longer exists.", "error"); return disableEditor(); }
+      // Entries are templates: current/temp HP are decided when the entry is applied.
+      for (const id of ["sheet-hp", "sheet-temp-hp"]) $(id)?.closest("label")?.classList.add("hidden");
+      document.querySelector(".subtitle")?.replaceChildren("Library statblock · applied to tokens at full health");
+      if (ui.remove) ui.remove.textContent = "Remove from library";
+      showSheet(entry.sheet, true);
+      return;
+    }
     if (!tokenId) { setStatus("No token was supplied.", "error"); return disableEditor(); }
     const item = await getItem(tokenId);
     if (!item) { setStatus("Token not found in this scene.", "error"); return disableEditor(); }

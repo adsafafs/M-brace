@@ -50,6 +50,22 @@ are rolled once. Damage types and ranges are deliberately not modeled.
 | `playersSeeStats` | When false, non-GM clients see only a coarse health label in the addon UI, not HP, AC, or actions. |
 | `attacks` | Up to 32 actions. `kind` is `attack`, `heal`, or `manual`. |
 
+## Library entries
+
+The **Library** tab keeps reusable sheets in the current user's Owlbear player
+metadata under `rodeo.arcanearena.combat/library`:
+
+```json
+{ "version": 1, "entries": [ { "id": "lib-…", "sheet": { "…": "same shape as above" } } ] }
+```
+
+Entries are templates: `hp` is always stored equal to `maxHp` and `tempHp` is 0.
+Applying an entry writes that sheet through the normal GM write path with `hp`
+set to `maxHp`; the token keeps its own name as the sheet name (the entry's name
+is used only for unnamed tokens). Up to 64 entries are kept and saving under an
+existing name replaces that entry. **Add from JSON** accepts the same JSON that
+the editor's **Export JSON** and **AI Prompt** produce.
+
 New sheets default to visible stats; older `playersSeeHpBar` settings are
 honored. Unused legacy sheet keys are kept rather than deleted, and old
 saving-throw actions are shown as manual actions so the addon does not silently

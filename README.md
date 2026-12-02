@@ -1,14 +1,15 @@
 # Arcane Arena
 
 A small D&D 5e combat helper for Owlbear Rodeo. It keeps token sheets, HP,
-simple attacks and initiative in one place—without shared map overlays,
-background polling, large preset libraries or a build system.
+simple attacks, initiative and a personal statblock library in one place—without
+shared map overlays, background polling or a build system.
 
 ## What it does
 
 - Add or edit a token sheet from its right-click menu.
 - Track HP, temporary HP, AC and initiative bonus, with an optional UI toggle to hide exact stats from players.
 - Show a small HP bar under each token that has a sheet, with current/max in the middle; it follows Owlbear's own label styling and players only see it for public sheets.
+- Keep a personal **Library** of reusable statblocks: save the current character or paste JSON, edit entries later, then apply one to any selected tokens at full health.
 - Roll an attack against a target's AC, apply damage, or apply healing.
 - Add selected tokens to initiative and advance the turn order.
 - Store sheet data on the token, so it travels with the scene.
@@ -42,6 +43,11 @@ extension loaded.
 4. In the Characters tab, choose an attacker and click an action, then click its
    target on the map. If the target has no sheet, enter its AC; its HP must be
    tracked manually.
+5. To reuse a statblock, open the **Library** tab: **Save current character**
+   (or paste JSON under **Add from JSON**). Select one or more tokens on the
+   map and click **Apply** next to an entry — each token gets that sheet at
+   full health under its own name. **Edit** tweaks an entry in the familiar
+   statblock form.
 
 A natural 20 is a critical hit and doubles damage dice, not flat bonuses. A
 natural 1 misses. Damage reduces temporary HP first and cannot take HP below
@@ -57,7 +63,8 @@ sheet format and [`examples/`](examples/) for sample sheets.
   panel/editor markup, `css/panel.css` holds presentation, and
   `js/vendor/obr-sdk.mjs` is the third-party Owlbear SDK.
 - **One source of truth:** sheet and initiative metadata live on scene tokens;
-  the active turn lives in scene metadata.
+  the active turn lives in scene metadata; the statblock library lives in each
+  user's own player metadata.
 - **One write authority:** the GM client applies sheet and initiative changes.
   Player clients send small, validated requests instead of racing to write the
   same token.
@@ -67,10 +74,11 @@ sheet format and [`examples/`](examples/) for sample sheets.
   Saving throws are manual; no status-condition engine or hidden overlay
   system is maintained.
 
-The trade-off is intentional: no monster/template library, AI import flow,
-room-wide combat log or advanced settings. The HP bar is a local attachment
-drawn by each client from the token's sheet—never written to the shared scene.
-On turn changes, each client pans to and locally highlights the active token.
+The trade-off is intentional: no room-wide shared library (each user keeps a
+small personal one, up to 64 entries), automated AI import flow, room-wide
+combat log or advanced settings. The HP bar is a local attachment drawn by each
+client from the token's sheet—never written to the shared scene. On turn
+changes, each client pans to and locally highlights the active token.
 
 ## Development
 
