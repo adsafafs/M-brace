@@ -1,5 +1,6 @@
 {
   "name": "Thorin Oakenshield",
+  "type": "pc",
   "level": 5,
   "className": "Fighter",
   "ancestry": "Mountain Dwarf",

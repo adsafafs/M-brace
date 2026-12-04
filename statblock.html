@@ -18,8 +18,11 @@
 
     <main class="editor-main">
       <label>Name<input id="sheet-name" type="text" maxlength="48" /></label>
+      <label class="editor-check">
+        <input id="sheet-type" type="checkbox" /> NPC (no level, no proficiency)
+      </label>
       <div class="editor-grid">
-        <label>Level<input id="sheet-level" type="number" min="1" max="20" /></label>
+        <label id="sheet-level-row">Level<input id="sheet-level" type="number" min="1" max="20" /></label>
         <label>Speed (ft)<input id="sheet-speed" type="number" min="0" max="120" step="5" /></label>
         <label>Class<input id="sheet-class" type="text" maxlength="40" placeholder="e.g. Fighter" /></label>
         <label>Ancestry<input id="sheet-ancestry" type="text" maxlength="40" placeholder="e.g. Human" /></label>

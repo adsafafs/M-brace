@@ -6,6 +6,7 @@ uses one action per line; the equivalent data shape is:
 ```json
 {
   "name": "Thorin Oakenshield",
+  "type": "pc",
   "level": 5,
   "className": "Fighter",
   "ancestry": "Mountain Dwarf",
@@ -51,7 +52,8 @@ are rolled once. Damage types and ranges are deliberately not modeled.
 | Field | Meaning |
 | --- | --- |
 | `name` | Name shown in the panel and turn order. |
-| `level` | Character level, 1-20. Drives the derived proficiency bonus (`+2` at 1-4, up to `+6` at 17-20). |
+| `type` | `"pc"` (default) or `"npc"`. PCs have a level and proficiency bonus; NPCs have neither. |
+| `level` | Character level, 1-20 (pc only). Drives the derived proficiency bonus (`+2` at 1-4, up to `+6` at 17-20). NPCs have no level. |
 | `className`, `ancestry`, `background` | Optional free-text tags (max 40 chars) shown in the panel; omitted from exports when empty. |
 | `speed` | Movement in feet per round, 0-120. |
 | `stats` | The six ability scores, `str`, `dex`, `con`, `int`, `wis`, `cha`, each 1-30. Defaults to 10. |
@@ -60,7 +62,7 @@ are rolled once. Damage types and ranges are deliberately not modeled.
 | `ac` | Armor Class used for attack rolls. |
 | `initiativeBonus` | Added to the d20 when the token is added to initiative. |
 | `playersSeeStats` | When false, non-GM clients see only a coarse health label in the addon UI, not HP, AC, or actions. |
-| `attacks` | Up to 32 actions. `kind` is `attack`, `heal`, or `manual`. Each attack can set `attackStat` (ability key for the d20 roll), `damageStat` (ability key for damage), `proficient` (true adds proficiency to the attack roll), plus the flat `toHit` bonus. |
+| `attacks` | Up to 32 actions. `kind` is `attack`, `heal`, or `manual`. Each attack can set `attackStat` (ability key for the d20 roll), `damageStat` (ability key for damage), `proficient` (true adds proficiency to the attack roll; pc type only, NPCs never add proficiency), plus the flat `toHit` bonus. |
 
 Ability modifiers are derived, never stored: `floor((score - 10) / 2)` (`18 -> +4`,
 `8 -> -1`). The editor shows them live and also shows the level's proficiency
