@@ -10,6 +10,8 @@
  *   sheet; editor ops are absolute sets diffed vs. the loaded sheet.
  * - Broadcast sheet-ops carry a requestId (deduped via APPLIED_KEY);
  *   initiative ops are idempotent by construction.
+ * - Every GM-applied change leaves one undo step in scene metadata; the GM
+ *   reverts steps on request (see the undo history section).
  * - The statblock library is per player: only the local user's player metadata
  *   is read or written; applying an entry reuses the sheet write path.
  */
@@ -40,6 +42,7 @@ export const LIBRARY_POPOVER_ID = `${ID}/popover/library`;
 export const LIBRARY_KEY = `${ID}/library`;
 export const MAX_LIBRARY_ENTRIES = 64;
 export const LAST_CHARACTER_KEY = `${ID}/last-character`;
+export const HISTORY_KEY = `${ID}/history`;
 export const EMPTY_TURN = Object.freeze({ active: false, round: 0, currentId: null });
 export const STATBLOCK_URL = new URL("../statblock.html", import.meta.url).href;
 const APPLIED_KEY = `${ID}/applied`;
@@ -557,14 +560,15 @@ function enqueueGm(task) {
 }
 // ------------------------------- sheet store
 const newRequestId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-export async function mutateSheet(tokenId, ops) {
+export async function mutateSheet(tokenId, ops, { label = "" } = {}) {
   const cleanOps = sanitizeOps(ops);
   if (typeof tokenId !== "string" || !tokenId || !cleanOps.length) return { status: "none" };
   const requestId = newRequestId();
-  if ((await getRole()) === "GM") return applySheetRequest({ tokenId, ops: cleanOps, requestId });
+  const by = await playerId();
+  if ((await getRole()) === "GM") return applySheetRequest({ tokenId, ops: cleanOps, requestId, by, label });
   if (!OBR?.broadcast?.sendMessage) return { status: "error", error: new Error("Owlbear SDK not loaded") };
   try {
-    await OBR.broadcast.sendMessage(CHANNEL, { type: "sheet-op", tokenId, ops: cleanOps, requestId }, { destination: "REMOTE" });
+    await OBR.broadcast.sendMessage(CHANNEL, { type: "sheet-op", tokenId, ops: cleanOps, requestId, by, label }, { destination: "REMOTE" });
     return { status: "pending" };
   } catch (error) { return { status: "error", error }; }
 }
@@ -573,23 +577,28 @@ export async function applySheetRequest(request) {
   const ops = sanitizeOps(request?.ops);
   if (typeof tokenId !== "string" || !tokenId || !ops.length) return { status: "none" };
   if ((await getRole()) !== "GM") return { status: "denied" };
-  return enqueueGm(() => applySheetRequestInner({ tokenId, ops, requestId: request?.requestId }));
+  return enqueueGm(() => applySheetRequestInner({
+    tokenId, ops, requestId: request?.requestId,
+    by: typeof request?.by === "string" ? request.by : "",
+    label: typeof request?.label === "string" ? request.label : "",
+  }));
 }
-async function applySheetRequestInner({ tokenId, ops, requestId }) {
+async function applySheetRequestInner({ tokenId, ops, requestId, by = "", label = "" }) {
   const id = typeof requestId === "string" && requestId && requestId.length <= 80 ? requestId : newRequestId();
-  let found = false, changed = false;
+  let found = false, changed = false, step = null;
   try {
     await OBR.scene.items.updateItems(
       (item) => item.id === tokenId && isToken(item),
       (drafts) => {
-        found = false; changed = false; // reset in case SDK retries the callback
+        found = false; changed = false; step = null; // reset in case SDK retries the callback
         for (const draft of drafts) {
           found = true;
           const meta = (draft.metadata ||= {});
           delete meta[LEGACY_OPS_KEY];
           const done = Array.isArray(meta[APPLIED_KEY]) ? meta[APPLIED_KEY].filter((x) => typeof x === "string") : [];
           if (done.includes(id)) continue; // idempotent: duplicate delivery is a no-op
-          let sheet = sheetFromItem(draft);
+          const before = sheetFromItem(draft);
+          let sheet = before;
           for (const op of ops) {
             if (op.op === "remove") {
               if (sheet) { delete meta[SHEET_KEY]; sheet = null; changed = true; }
@@ -602,10 +611,12 @@ async function applySheetRequestInner({ tokenId, ops, requestId }) {
           }
           if (sheet) meta[SHEET_KEY] = sheet; else delete meta[SHEET_KEY];
           meta[APPLIED_KEY] = [...done, id].slice(-32);
+          step = sheetHistoryEntry({ id: newRequestId(), by, label, tokenId, name: tokenName(draft, before), ops, before, after: sheet });
         }
       }
     );
   } catch (error) { return { status: "error", error }; }
+  if (step) await recordHistory(step); // best effort: a failed history write never fails the op
   return { status: found && changed ? "applied" : "none" };
 }
 export async function getItem(tokenId) {
@@ -613,6 +624,327 @@ export async function getItem(tokenId) {
     const items = await OBR?.scene?.items?.getItems?.((i) => i.id === tokenId);
     return items?.[0] || null;
   } catch { return null; }
+}
+// ------------------------------- undo history
+// Every GM-applied change (sheet ops, initiative ops, the turn pointer) leaves
+// one undo step in scene metadata, so any client can ask for "the last thing
+// that happened" and the GM can take it back. Steps stay small: an HP change
+// keeps only the before/after numbers, a statblock edit keeps the previous
+// sheet plus a signature of the result, initiative and turn steps keep the
+// before/after values. Pure helpers first; the GM-side calls sit at the end.
+export const MAX_HISTORY_ENTRIES = 20;
+// Owlbear documents 16 kB for metadata; keep the history well inside that so it
+// never crowds out the turn pointer or another extension's keys.
+export const MAX_HISTORY_BYTES = 8 * 1024;
+/** Stable JSON text: object keys in sorted order, so two equal sheets compare equal. */
+const canonical = (value) => {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  if (isPlainObject(value)) {
+    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+};
+const sameValue = (a, b) => canonical(a) === canonical(b);
+/** Short content hash, used to check that a sheet is still exactly as an undo step left it. */
+const signature = (value) => {
+  const text = canonical(value);
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
+  return (hash >>> 0).toString(36);
+};
+/** Label for a sheet request that did not bring its own. */
+export function describeSheetOps(ops, name = "Token", hadSheet = true) {
+  const list = Array.isArray(ops) ? ops : [];
+  const kinds = new Set(list.map((op) => op?.op));
+  if (kinds.has("remove")) return `${name}: statblock removed`;
+  if (kinds.has("replace")) return `${name}: statblock ${hadSheet ? "replaced" : "added"}`;
+  const sum = (kind) => list.reduce((n, op) => n + (op?.op === kind ? int(op.n, 0, 0, 999999) : 0), 0);
+  const damage = sum("damage"), heal = sum("heal");
+  if (kinds.size === 1 && damage) return `${name} took ${damage} damage`;
+  if (kinds.size === 1 && heal) return `${name} healed ${heal}`;
+  return `${name}: statblock edited`;
+}
+/**
+ * The undo step for one sheet request, or null when the request changed
+ * nothing. `before` / `after` are the normalized sheet (or null) around it.
+ */
+export function sheetHistoryEntry({ id, by = "", label = "", tokenId, name = "", ops = [], before = null, after = null }) {
+  if (!tokenId || sameValue(before, after)) return null;
+  const base = { id, by, label: shortText(label || describeSheetOps(ops, name, Boolean(before)), 96), tokenId };
+  if (before && after && ops.length && ops.every((op) => op.op === "damage" || op.op === "heal")) {
+    return { ...base, kind: "hp", hp: [before.hp, after.hp], temp: [before.tempHp, after.tempHp] };
+  }
+  return { ...base, kind: "edit", before, afterSig: signature(after) };
+}
+/** The undo step for one initiative request; `items` are the tokens it touched. */
+export function initiativeHistoryEntry({ id, by = "", action, items = [] }) {
+  const changed = items.filter((item) => item && item.before !== item.after);
+  if (!changed.length) return null;
+  const names = changed.map((item) => item.name).join(", ");
+  const label = action === "add" ? `Added to initiative: ${names}`
+    : action === "remove" ? `Removed from initiative: ${names}`
+    : changed.map((item) => item.before === null ? `Added ${item.name} to initiative at ${item.after}`
+      : `Initiative: ${item.name} ${item.before} → ${item.after}`).join(", ");
+  return {
+    id, by, kind: "initiative", label: shortText(label, 96),
+    items: changed.map((item) => ({ id: item.id, before: item.before, after: item.after })),
+  };
+}
+/** Label for a turn-pointer change, e.g. "Turn: Thorin → Goblin (round 2)". */
+export function describeTurnOp(action, before, after, order = []) {
+  const nameOf = (id) => order.find((entry) => entry.id === id)?.name ?? "someone";
+  if (action === "start") return after.active ? `Combat started: ${nameOf(after.currentId)} first` : "Combat started";
+  if (action === "end") return "Combat ended";
+  if (!after.active) return action === "previous" ? "Previous turn" : "Next turn";
+  const from = before.active && before.currentId !== after.currentId ? `${nameOf(before.currentId)} → ` : "";
+  const round = after.round !== before.round ? ` (round ${after.round})` : "";
+  return `Turn: ${from}${nameOf(after.currentId)}${round}`;
+}
+/** The undo step for a turn-pointer change, or null when the pointer did not move. */
+export function turnHistoryEntry({ id, by = "", label = "Turn changed", before, after }) {
+  if (sameValue(before, after)) return null;
+  return { id, by, kind: "turn", label: shortText(label, 96), before: { ...before }, after: { ...after } };
+}
+/** Validate one stored step; anything malformed is dropped rather than trusted. */
+function normalizeHistoryEntry(entry) {
+  if (!isPlainObject(entry) || typeof entry.id !== "string" || !entry.id || entry.id.length > 80) return null;
+  const base = { id: entry.id, by: typeof entry.by === "string" ? entry.by.slice(0, 80) : "", label: shortText(entry.label, 96) };
+  if (entry.kind === "hp") {
+    const pair = (p) => Array.isArray(p) && p.length === 2 && p.every((n) => Number.isInteger(n) && n >= 0 && n <= 999999);
+    if (typeof entry.tokenId !== "string" || !entry.tokenId || !pair(entry.hp) || !pair(entry.temp)) return null;
+    return { ...base, kind: "hp", tokenId: entry.tokenId, hp: [...entry.hp], temp: [...entry.temp] };
+  }
+  if (entry.kind === "edit") {
+    if (typeof entry.tokenId !== "string" || !entry.tokenId || typeof entry.afterSig !== "string" || !entry.afterSig) return null;
+    let before = null;
+    if (entry.before !== null) {
+      try { before = normalizeSheet(entry.before); } catch { return null; }
+    }
+    return { ...base, kind: "edit", tokenId: entry.tokenId, before, afterSig: entry.afterSig };
+  }
+  if (entry.kind === "initiative") {
+    if (!Array.isArray(entry.items) || !entry.items.length) return null;
+    const items = [];
+    for (const item of entry.items) {
+      const isValue = (v) => v === null || (typeof v === "number" && Number.isFinite(v));
+      if (!isPlainObject(item) || typeof item.id !== "string" || !item.id || !isValue(item.before) || !isValue(item.after)) return null;
+      items.push({ id: item.id, before: item.before, after: item.after });
+    }
+    return { ...base, kind: "initiative", items };
+  }
+  if (entry.kind === "turn") {
+    if (!isPlainObject(entry.before) || !isPlainObject(entry.after)) return null;
+    return { ...base, kind: "turn", before: readTurn({ [TURN_KEY]: entry.before }), after: readTurn({ [TURN_KEY]: entry.after }) };
+  }
+  return null;
+}
+/** The undo history held in scene metadata (a history object is accepted too). */
+export function readHistory(metadata) {
+  const raw = isPlainObject(metadata?.[HISTORY_KEY]) ? metadata[HISTORY_KEY]
+    : isPlainObject(metadata) && Array.isArray(metadata.entries) ? metadata : null;
+  const entries = [];
+  for (const entry of Array.isArray(raw?.entries) ? raw.entries : []) {
+    const clean = normalizeHistoryEntry(entry);
+    if (clean && !entries.some((existing) => existing.id === clean.id)) entries.push(clean);
+  }
+  return { version: 1, entries: entries.slice(-MAX_HISTORY_ENTRIES) };
+}
+const historyBytes = (entries) => JSON.stringify({ version: 1, entries }).length;
+/** Append a step, dropping the oldest until it fits the count and size budget. */
+export function pushHistory(history, entry) {
+  const current = readHistory(history).entries;
+  const clean = normalizeHistoryEntry(entry);
+  if (!clean) return { version: 1, entries: current };
+  const entries = [...current, clean];
+  while (entries.length > 1 && (entries.length > MAX_HISTORY_ENTRIES || historyBytes(entries) > MAX_HISTORY_BYTES)) entries.shift();
+  // A single step larger than the whole budget is not recorded at all.
+  return { version: 1, entries: historyBytes(entries) > MAX_HISTORY_BYTES ? current : entries };
+}
+export function dropHistoryEntry(history, id) {
+  return { version: 1, entries: readHistory(history).entries.filter((entry) => entry.id !== id) };
+}
+/**
+ * Which step a request reverts: the newest one, or — for a client that may only
+ * take back its own actions — the newest one it made itself.
+ */
+export function pickUndoEntry(history, { by = "", any = false } = {}) {
+  const entries = readHistory(history).entries;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    if (any || (by && entries[i].by === by)) return { entry: entries[i], index: i };
+  }
+  return null;
+}
+/**
+ * How to take a sheet step back on the token's current sheet: `{ ops }` to
+ * apply (possibly none, when it is already back), `{ ops: [], remove: true }`
+ * to drop a sheet the step created, or null when the token has moved on.
+ *
+ * An HP step gives back exactly what it took (or takes back what it healed), so
+ * it still works when other hits landed in between; a statblock step restores
+ * the previous sheet only while the token is still exactly as the step left it.
+ */
+export function planSheetUndo(entry, current) {
+  if (entry?.kind === "hp") {
+    if (!current) return null; // the token lost its sheet: nothing to give back
+    const [hpBefore, hpAfter] = entry.hp, [tempBefore, tempAfter] = entry.temp;
+    if (current.hp === hpBefore && current.tempHp === tempBefore) return { ops: [] }; // already taken back
+    const hp = clamp(current.hp - (hpAfter - hpBefore), 0, current.maxHp);
+    const tempHp = clamp(current.tempHp - (tempAfter - tempBefore), 0, 999);
+    const ops = [];
+    if (hp !== current.hp) ops.push({ op: "set", field: "hp", value: hp });
+    if (tempHp !== current.tempHp) ops.push({ op: "set", field: "tempHp", value: tempHp });
+    return ops.length ? { ops } : null;
+  }
+  if (entry?.kind === "edit") {
+    const now = signature(current ?? null);
+    if (now === signature(entry.before)) return { ops: [] }; // already taken back
+    if (now !== entry.afterSig) return null; // changed since: do not overwrite it
+    return entry.before ? { ops: [{ op: "replace", sheet: entry.before }] } : { ops: [], remove: true };
+  }
+  return null;
+}
+/**
+ * Initiative values to restore for a step, given each touched token's current
+ * value (`null` when it is not in initiative). An empty list means it is
+ * already back; null means a token left the scene or moved on since.
+ */
+export function planInitiativeUndo(entry, currentById = {}) {
+  if (entry?.kind !== "initiative") return null;
+  const plan = [];
+  for (const item of entry.items) {
+    if (!Object.hasOwn(currentById, item.id)) return null;
+    const current = currentById[item.id];
+    if (current === item.before) continue; // already back where it was
+    if (current !== item.after) return null; // changed again since
+    plan.push({ id: item.id, initiative: item.before });
+  }
+  return plan;
+}
+/** The turn pointer to restore for a step, or null when it has moved on. */
+export function planTurnUndo(entry, current) {
+  if (entry?.kind !== "turn") return null;
+  const now = readTurn({ [TURN_KEY]: current });
+  if (sameValue(now, entry.before) || sameValue(now, entry.after)) return entry.before;
+  return null;
+}
+// ---- GM side: record steps, and take them back
+const playerId = async () => {
+  try { return OBR?.player?.id ?? ""; } catch { return ""; }
+};
+/** Whether the client that made a request is a GM (only GMs may revert anyone's steps). */
+async function isGmPlayer(id) {
+  try { return (await OBR.room.getPlayers()).some((player) => player.id === id && player.role === "GM"); }
+  catch { return false; }
+}
+/** Runs inside an enqueueGm task: append one step. Best effort — history is never worth failing an action for. */
+async function recordHistory(step) {
+  try {
+    const next = pushHistory(readHistory(await OBR.scene.getMetadata()), step);
+    await OBR.scene.setMetadata({ [HISTORY_KEY]: next });
+  } catch (err) { warn("could not record undo history", err); }
+}
+/** Ask for the newest step this client may take back; players go through the GM. */
+export async function requestUndo() {
+  const by = await playerId();
+  // "failed" means the request never reached the GM, so no verdict will come back.
+  if (!by) return { status: "failed", error: new Error("No player id") };
+  if ((await getRole()) === "GM") return applyUndoRequest({ by });
+  if (!OBR?.broadcast?.sendMessage) return { status: "failed", error: new Error("Owlbear SDK not loaded") };
+  try {
+    await OBR.broadcast.sendMessage(CHANNEL, { type: "undo", by }, { destination: "REMOTE" });
+    return { status: "pending" };
+  } catch (error) { return { status: "failed", error }; }
+}
+export async function applyUndoRequest(request) {
+  const by = typeof request?.by === "string" ? request.by : "";
+  if (!by) return { status: "none" };
+  if ((await getRole()) !== "GM") return { status: "denied" };
+  const result = await enqueueGm(() => applyUndoRequestInner(by));
+  try {
+    const p = OBR?.broadcast?.sendMessage?.(CHANNEL, {
+      type: "undo-result", by, status: result.status, label: result.entry?.label ?? "",
+    }, { destination: "ALL" });
+    p?.catch?.(() => {});
+  } catch {}
+  return result;
+}
+async function applyUndoRequestInner(by) {
+  let entry;
+  try {
+    const pick = pickUndoEntry(readHistory(await OBR.scene.getMetadata()), { by, any: await isGmPlayer(by) });
+    if (!pick) return { status: "none" };
+    entry = pick.entry;
+  } catch (error) { return { status: "error", error }; }
+  let result;
+  try {
+    if (entry.kind === "hp" || entry.kind === "edit") result = await undoSheetEntry(entry);
+    else if (entry.kind === "initiative") result = await undoInitiativeEntry(entry);
+    else if (entry.kind === "turn") result = await undoTurnEntry(entry);
+    else result = { status: "none" };
+  } catch (error) { return { status: "error", error }; }
+  if (result.status === "error") return result; // keep the step so it can be retried
+  // The step is spent either way: a step that can no longer be applied is dropped
+  // so it never blocks the ones behind it. Re-read first so a step another page
+  // recorded meanwhile is not lost.
+  try { await OBR.scene.setMetadata({ [HISTORY_KEY]: dropHistoryEntry(readHistory(await OBR.scene.getMetadata()), entry.id) }); }
+  catch (err) { warn("could not update undo history", err); }
+  return { status: result.status === "applied" ? "undone" : "skipped", entry };
+}
+async function undoSheetEntry(entry) {
+  let found = false, applied = false;
+  await OBR.scene.items.updateItems(
+    (item) => item.id === entry.tokenId && isToken(item),
+    (drafts) => {
+      found = false; applied = false;
+      for (const draft of drafts) {
+        found = true;
+        const current = sheetFromItem(draft);
+        const plan = planSheetUndo(entry, current);
+        if (!plan) continue;
+        applied = true;
+        if (!plan.ops.length && !plan.remove) continue; // already back: nothing to write
+        const meta = (draft.metadata ||= {});
+        const [first] = plan.ops;
+        if (plan.remove) delete meta[SHEET_KEY];
+        // A statblock step puts back the sheet exactly as it was, also onto a token that has none now.
+        else if (first?.op === "replace") meta[SHEET_KEY] = normalizeSheet(first.sheet);
+        else meta[SHEET_KEY] = applySheetOps(current, plan.ops);
+      }
+    }
+  );
+  return { status: found && applied ? "applied" : "none" };
+}
+async function undoInitiativeEntry(entry) {
+  const ids = entry.items.map((item) => item.id);
+  let found = false, applied = false;
+  await OBR.scene.items.updateItems(
+    (item) => ids.includes(item.id) && isToken(item),
+    (drafts) => {
+      found = false; applied = false;
+      const currentById = {};
+      for (const draft of drafts) {
+        found = true;
+        const value = draft.metadata?.[INITIATIVE_KEY]?.initiative;
+        currentById[draft.id] = Number.isFinite(value) ? value : null;
+      }
+      const plan = planInitiativeUndo(entry, currentById); // all-or-nothing
+      if (!plan) return;
+      applied = true;
+      for (const step of plan) {
+        const draft = drafts.find((d) => d.id === step.id);
+        const meta = (draft.metadata ||= {});
+        if (step.initiative === null) delete meta[INITIATIVE_KEY];
+        else meta[INITIATIVE_KEY] = { initiative: step.initiative };
+      }
+    }
+  );
+  return { status: found && applied ? "applied" : "none" };
+}
+async function undoTurnEntry(entry) {
+  const plan = planTurnUndo(entry, readTurn(await OBR.scene.getMetadata()));
+  if (!plan) return { status: "none" };
+  await OBR.scene.setMetadata({ [TURN_KEY]: plan });
+  return { status: "applied" };
 }
 // ------------------------------- statblock library (one per player)
 // The library is the user's own list of reusable sheets. It lives in player
@@ -786,10 +1118,11 @@ const idsFrom = (list) => [...new Set((list || []).map((i) => (typeof i === "str
 async function requestInitiative(action, itemsOrIds, extra = {}) {
   const ids = idsFrom(itemsOrIds);
   if (!ids.length) return { status: "none", rolls: [] };
-  if ((await getRole()) === "GM") return applyInitiativeRequest({ action, ids, ...extra });
+  const by = await playerId();
+  if ((await getRole()) === "GM") return applyInitiativeRequest({ action, ids, ...extra, by });
   if (!OBR?.broadcast?.sendMessage) return { status: "error", error: new Error("Owlbear SDK not loaded"), rolls: [] };
   try {
-    await OBR.broadcast.sendMessage(CHANNEL, { type: "initiative-op", action, ids, ...extra }, { destination: "REMOTE" });
+    await OBR.broadcast.sendMessage(CHANNEL, { type: "initiative-op", action, ids, ...extra, by }, { destination: "REMOTE" });
     return { status: "pending", rolls: [] };
   } catch (error) { return { status: "error", error, rolls: [] }; }
 }
@@ -807,32 +1140,41 @@ export async function applyInitiativeRequest(request) {
     if (!Number.isFinite(n)) return { status: "none", rolls: [] };
     setVal = clamp(Math.round(n * 100) / 100, -99, 999);
   }
-  return enqueueGm(() => applyInitiativeRequestInner({ action, ids, setVal }));
+  const by = typeof request?.by === "string" ? request.by : "";
+  return enqueueGm(() => applyInitiativeRequestInner({ action, ids, setVal, by }));
 }
-async function applyInitiativeRequestInner({ action, ids, setVal }) {
+async function applyInitiativeRequestInner({ action, ids, setVal, by = "" }) {
   const rolls = [];
+  const changes = [];
   try {
     await OBR.scene.items.updateItems(
       (item) => ids.includes(item.id) && isToken(item),
       (drafts) => {
-        rolls.length = 0; // reset on SDK retry
+        rolls.length = 0; changes.length = 0; // reset on SDK retry
         for (const draft of drafts) {
           const meta = (draft.metadata ||= {});
-          if (action === "remove") delete meta[INITIATIVE_KEY];
-          else if (action === "set") meta[INITIATIVE_KEY] = { initiative: setVal };
+          const sheet = sheetFromItem(draft);
+          const name = tokenName(draft, sheet);
+          const before = Number.isFinite(meta[INITIATIVE_KEY]?.initiative) ? meta[INITIATIVE_KEY].initiative : null;
+          let after = before;
+          if (action === "remove") { delete meta[INITIATIVE_KEY]; after = null; }
+          else if (action === "set") { meta[INITIATIVE_KEY] = { initiative: setVal }; after = setVal; }
           else if (action === "add") {
             if (meta[INITIATIVE_KEY]) continue; // idempotent
-            const sheet = sheetFromItem(draft);
             const d20 = rollDie(20);
             const bonus = sheet?.initiativeBonus ?? 0;
             const total = d20 + bonus;
             meta[INITIATIVE_KEY] = { initiative: total };
-            rolls.push({ id: draft.id, name: tokenName(draft, sheet), d20, bonus, total });
+            after = total;
+            rolls.push({ id: draft.id, name, d20, bonus, total });
           }
+          changes.push({ id: draft.id, name, before, after });
         }
       }
     );
   } catch (error) { return { status: "error", error, rolls: [] }; }
+  const step = initiativeHistoryEntry({ id: newRequestId(), by, action, items: changes });
+  if (step) await recordHistory(step);
   return { status: "applied", rolls };
 }
 let lastKnownOrder = [];
@@ -853,9 +1195,10 @@ function repairNextTurn(turn, order) {
 export async function applyTurnOp(action) {
   if (!["start", "next", "previous", "end"].includes(action)) return { status: "none" };
   if ((await getRole()) !== "GM") return { status: "denied" };
-  return enqueueGm(() => applyTurnOpInner(action));
+  const by = await playerId();
+  return enqueueGm(() => applyTurnOpInner(action, by));
 }
-async function applyTurnOpInner(action) {
+async function applyTurnOpInner(action, by = "") {
   const [metadata, items] = await Promise.all([
     OBR.scene.getMetadata(),
     OBR.scene.items.getItems((i) => Boolean(i.metadata?.[INITIATIVE_KEY])),
@@ -870,6 +1213,8 @@ async function applyTurnOpInner(action) {
   else next = { ...EMPTY_TURN };
   await OBR.scene.setMetadata({ [TURN_KEY]: next });
   rememberOrder(order);
+  const step = turnHistoryEntry({ id: newRequestId(), by, label: describeTurnOp(action, turn, next, order), before: turn, after: next });
+  if (step) await recordHistory(step);
   return { status: "applied", turn: next };
 }
 let repairRunning = false, repairQueued = false, repairQueuedItems = null;
@@ -1051,6 +1396,7 @@ function startPanelPage() {
     clearOrder: $("clear-order"), turnList: $("turn-list"), turnTableHead: $("turn-table-head"), targeting: $("targeting"),
     targetingText: $("targeting-text"), acPrompt: $("ac-prompt"), targetAc: $("target-ac"),
     cancelTarget: $("cancel-target"), confirmAc: $("confirm-ac"), editSheet: $("edit-sheet"), addSelected: $("add-selected"),
+    undo: $("undo"),
     libraryList: $("library-list"), libraryStatus: $("library-status"), libraryName: $("library-name"),
     librarySaveCurrent: $("library-save-current"), libraryJson: $("library-json"), libraryAddJson: $("library-add-json"),
     libraryImportFile: $("library-import-file"), libraryFile: $("library-file"),
@@ -1059,7 +1405,8 @@ function startPanelPage() {
   let selectedCharacterId = null;
   try { selectedCharacterId = localStorage.getItem(LAST_CHARACTER_KEY); } catch {}
   const state = { role: "PLAYER", token: null, characters: [], order: [], turn: { ...EMPTY_TURN }, library: normalizeLibrary(null),
-    pendingAttack: null, pendingTarget: null, deferredTurnRender: false, selectionKey: null };
+    pendingAttack: null, pendingTarget: null, deferredTurnRender: false, selectionKey: null,
+    history: { version: 1, entries: [] }, playerId: "" };
   /**
    * Remembers the Characters-tab selection across panel reloads. Every way the
    * active character changes (list click, map click, the previous token leaving
@@ -1331,7 +1678,11 @@ function startPanelPage() {
       return setLibraryStatus("Select one or more tokens on the map first (tokens with private statblocks are skipped).", "warn");
     }
     const results = [];
-    for (const token of tokens) results.push(await mutateSheet(token.id, [{ op: "replace", sheet: sheetForToken(entry.sheet, token) }]));
+    for (const token of tokens) {
+      results.push(await mutateSheet(token.id, [{ op: "replace", sheet: sheetForToken(entry.sheet, token) }], {
+        label: `Applied ${entry.sheet.name} to ${tokenName(token)}`,
+      }));
+    }
     const names = tokens.map((t) => sheetForToken(entry.sheet, t).name);
     const applied = results.filter((r) => r.status === "applied").length;
     const pending = results.filter((r) => r.status === "pending").length;
@@ -1478,8 +1829,9 @@ function startPanelPage() {
     const acLabel = sheet ? (isPrivate ? "hidden" : String(ac)) : (acOverride !== null ? String(ac) : "");
     const { outcome, rollText, amount, damageText } = rollAttackOutcome(attack, ac, acLabel, rolled);
     playAttackVfx(target, outcome).catch((err) => warn("attack vfx failed", err));
+    const label = `${attackerName} — ${attack.name} → ${targetName} (${outcome}${amount > 0 ? `, ${amount} ${attack.kind === "heal" ? "healing" : "damage"}` : ""})`;
     const update = sheet && amount > 0
-      ? await mutateSheet(target.id, [{ op: attack.kind === "heal" ? "heal" : "damage", n: amount }])
+      ? await mutateSheet(target.id, [{ op: attack.kind === "heal" ? "heal" : "damage", n: amount }], { label })
       : { status: "none" };
     const details = [rollText, damageText, sheet ? hpStatus(update) : "No statblock; adjust HP manually."].filter(Boolean).join(" · ");
     setLog(`${attackerName} — ${attack.name} → ${targetName}: ${outcome.toUpperCase()}${details ? ` · ${details}` : ""}`, outcome);
@@ -1502,7 +1854,7 @@ function startPanelPage() {
     const sheet = sheetFromItem(state.token);
     const n = Math.max(0, Number.parseInt(ui.hpAmount?.value || "0", 10) || 0);
     if (!state.token || !sheet || !n) return;
-    const res = await mutateSheet(state.token.id, [{ op, n }]);
+    const res = await mutateSheet(state.token.id, [{ op, n }], { label: `${sheet.name}: ${op === "damage" ? "damage" : "heal"} ${n}` });
     setLog(`${op === "damage" ? "Damage" : "Heal"} ${n} on ${sheet.name} · ${hpStatus(res)}`, op === "damage" ? "miss" : "heal");
   }
   async function focusTurnToken(tokenId) {
@@ -1518,8 +1870,37 @@ function startPanelPage() {
   function updateTurn(meta) {
     const previous = state.turn;
     state.turn = readTurn(meta);
+    state.history = readHistory(meta);
     renderTurns();
+    renderUndo();
     if (shouldFocusTurn(previous, state.turn)) focusTurnToken(state.turn.currentId);
+  }
+  /** Header Undo button: what the next press would take back for this client. */
+  function renderUndo() {
+    if (!ui.undo) return;
+    const pick = pickUndoEntry(state.history, { by: state.playerId, any: state.role === "GM" });
+    const label = pick ? `Undo: ${pick.entry.label}` : "Nothing to undo yet";
+    ui.undo.disabled = !pick;
+    ui.undo.title = `${label} (Ctrl+Z)`;
+    ui.undo.setAttribute("aria-label", label);
+  }
+  /** Revert the newest step this client may take back: the last one, or its own last one for a player. */
+  async function undoLastAction() {
+    if (!pickUndoEntry(state.history, { by: state.playerId, any: state.role === "GM" })) return setLog("Nothing to undo.");
+    try {
+      const res = await requestUndo();
+      // A GM's verdict comes back over the room channel (undo-result) and is logged there.
+      if (res.status === "pending") setLog("Undo request sent to the GM.");
+      else if (res.status === "failed") setLog("Could not undo.", "miss");
+    } catch { setLog("Could not undo.", "miss"); }
+  }
+  /** The GM's verdict on an undo request, broadcast to everyone. */
+  function handleUndoResult(data) {
+    if (data.status === "undone") setLog(`Undid: ${data.label}`);
+    else if (data.by === state.playerId) {
+      setLog(data.status === "skipped" ? `Could not undo "${data.label}": it changed since.`
+        : data.status === "none" ? "Nothing to undo." : "Could not undo.", "miss");
+    }
   }
   async function refreshScene() {
     try {
@@ -1576,6 +1957,15 @@ function startPanelPage() {
     ui.cancelTarget?.addEventListener("click", cancelTargeting);
     ui.confirmAc?.addEventListener("click", () => applyAcPrompt().catch(() => setLog("Could not resolve that attack.")));
     ui.targetAc?.addEventListener("keydown", (e) => { if (e.key === "Enter") applyAcPrompt().catch(() => {}); });
+    ui.undo?.addEventListener("click", () => { undoLastAction(); });
+    document.addEventListener("keydown", (e) => {
+      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key?.toLowerCase() !== "z") return;
+      const target = e.target;
+      // Leave Ctrl+Z alone inside fields, where it is the browser's own text undo.
+      if (target?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target?.tagName ?? "")) return;
+      e.preventDefault();
+      undoLastAction();
+    });
     document.querySelectorAll(".tab-button").forEach((btn) => {
       btn.addEventListener("click", () => {
         document.querySelectorAll(".tab-button").forEach((b) => b.classList.toggle("active", b === btn));
@@ -1613,7 +2003,10 @@ function startPanelPage() {
   let obrSubscribed = false;
   OBR?.onReady?.(async () => {
     state.role = await getRole();
-    state.turn = readTurn(await OBR.scene.getMetadata().catch(() => ({})));
+    state.playerId = await playerId();
+    const meta = await OBR.scene.getMetadata().catch(() => ({}));
+    state.turn = readTurn(meta);
+    state.history = readHistory(meta);
     if (ui.connection) { ui.connection.textContent = state.role === "GM" ? "GM" : "Connected"; ui.connection.classList.add("ready"); }
     syncTheme();
     if (!obrSubscribed) {
@@ -1623,25 +2016,32 @@ function startPanelPage() {
         state.role = p.role || state.role;
         if (ui.connection) ui.connection.textContent = state.role === "GM" ? "GM" : "Connected";
         refreshScene();
+        renderUndo();
         reloadLibrary().catch(() => {});
       });
       OBR.broadcast?.onMessage?.(CHANNEL, ({ data }) => {
         if (data?.type === "library-changed") reloadLibrary().catch(() => {});
+        else if (data?.type === "undo-result") handleUndoResult(data);
       });
       OBR.scene?.items?.onChange?.(refreshScene);
       OBR.scene?.onMetadataChange?.(updateTurn);
       OBR.scene?.onReadyChange?.(async (ready) => {
         if (ready) {
-          state.turn = readTurn(await OBR.scene.getMetadata().catch(() => ({})));
+          const readyMeta = await OBR.scene.getMetadata().catch(() => ({}));
+          state.turn = readTurn(readyMeta);
+          state.history = readHistory(readyMeta);
           await refreshScene();
+          renderUndo();
           if (state.turn.active && state.turn.currentId) await focusTurnToken(state.turn.currentId);
         } else {
           state.token = null; state.order = []; state.turn = { ...EMPTY_TURN }; state.selectionKey = null;
-          cancelTargeting(); renderCharacter(); renderTurns();
+          state.history = { version: 1, entries: [] };
+          cancelTargeting(); renderCharacter(); renderTurns(); renderUndo();
         }
       });
     }
     renderLog();
+    renderUndo();
     await Promise.all([refreshScene(), reloadLibrary().catch(() => {})]);
     if (state.turn.active && state.turn.currentId) await focusTurnToken(state.turn.currentId);
   });
@@ -2320,8 +2720,10 @@ function startBackgroundPage() {
       OBR.broadcast?.onMessage?.(CHANNEL, ({ data }) => {
         if (!data || typeof data !== "object") return;
         if (data.type === "combat-event") showCombatEvent(data.event);
+        else if (data.type === "undo-result" && data.status === "undone") notify(`Undid: ${data.label}`, "INFO");
         else if (state.role === "GM" && data.type === "sheet-op") applySheetRequest(data).catch((e) => warn("sheet-op failed", e));
         else if (state.role === "GM" && data.type === "initiative-op") applyInitiativeRequest(data).catch((e) => warn("initiative-op failed", e));
+        else if (state.role === "GM" && data.type === "undo") applyUndoRequest(data).catch((e) => warn("undo failed", e));
       });
       OBR.player?.onChange?.((p) => { state.role = p.role || "PLAYER"; syncScene(); });
       OBR.scene?.items?.onChange?.((items) => {

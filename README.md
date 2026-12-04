@@ -51,6 +51,14 @@ extension loaded.
    map and click **Apply** next to an entry — each token gets that sheet at
    full health under its own name. **Edit** tweaks an entry in the familiar
    statblock form.
+6. Misclicked? Press **↶ Undo** in the panel header (or `Ctrl+Z`) to take back
+   the last few things that happened: an attack's damage or healing, a manual
+   HP change, an initiative or turn change, a statblock edit, apply or removal.
+   The GM can undo anyone's last action; a player can undo their own last one.
+   Press again to go further back. HP is given back exactly as that action
+   changed it, even if other hits landed in between; a statblock change is only
+   undone while nothing else has touched that token since, and is skipped
+   otherwise.
 
 A natural 20 is a critical hit and doubles damage dice, not flat bonuses. A
 natural 1 misses. Damage reduces temporary HP first and cannot take HP below
@@ -73,6 +81,9 @@ node --test
 
 The local server is only for static-file checks; Owlbear APIs work inside an
 Owlbear room. There are no runtime CDN requests or application dependencies.
+`tests/core.test.mjs` covers the pure rules; `tests/undo-flow.test.mjs` swaps
+the vendored SDK for an in-memory fake (`tests/fake-obr.mjs`) and drives the
+GM write path — sheet ops, initiative, turns and undo — without a browser.
 
 ## License
 

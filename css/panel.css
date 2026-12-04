@@ -55,6 +55,7 @@ button { color: inherit; }
 }
 .app-header strong { display: block; letter-spacing: 1.1px; font-size: 12px; }
 .subtitle { display: block; margin-top: 1px; color: var(--muted); font-size: 10px; }
+.header-actions { display: flex; align-items: center; gap: 6px; }
 .badge {
   padding: 3px 8px;
   border: 1px solid var(--line);

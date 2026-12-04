@@ -3,8 +3,12 @@ import assert from "node:assert/strict";
 import {
   ABILITIES,
   ABILITY_KEYS,
+  EMPTY_TURN,
+  HISTORY_KEY,
   INITIATIVE_KEY,
   LIBRARY_KEY,
+  MAX_HISTORY_BYTES,
+  MAX_HISTORY_ENTRIES,
   MAX_LIBRARY_ENTRIES,
   SHEET_KEY,
   TURN_KEY,
@@ -18,12 +22,16 @@ import {
   buildOrder,
   characterSwitchCancelsTargeting,
   chooseCharacterId,
+  describeSheetOps,
+  describeTurnOp,
+  dropHistoryEntry,
   expandBounds,
   exportSheetJson,
   findLibraryEntry,
   formatActionLines,
   formatDamageParts,
   healthBarSpecs,
+  initiativeHistoryEntry,
   isToken,
   librarySheet,
   normalizeLibrary,
@@ -32,13 +40,21 @@ import {
   parseDice,
   parseSheetJson,
   pickFromSelection,
+  pickUndoEntry,
+  planInitiativeUndo,
+  planSheetUndo,
+  planTurnUndo,
   proficiencyBonus,
+  pushHistory,
+  readHistory,
   readTurn,
   removeLibraryEntry,
   rollDamage,
   sanitizeOps,
   sheetForToken,
+  sheetHistoryEntry,
   shouldFocusTurn,
+  turnHistoryEntry,
   upsertLibraryEntry,
   vfxScaleAt,
   actionRoll,
@@ -599,4 +615,221 @@ test("library keeps stats and tags, and applying preserves them under the token 
     ["Shaman 2", 3, "Druid", "Goblin", 16, 14],
   );
   assert.deepEqual([applied.hp, applied.maxHp, applied.tempHp], [18, 18, 0]);
+});
+
+test("sheet requests become undo steps only when something changed", () => {
+  const before = normalizeSheet({ name: "Goblin", hp: 20, maxHp: 20, tempHp: 4, ac: 15 });
+  const damaged = applySheetOps(before, [{ op: "damage", n: 6 }]);
+  const hpStep = sheetHistoryEntry({ id: "s1", by: "gm", tokenId: "goblin", name: "Goblin", ops: [{ op: "damage", n: 6 }], before, after: damaged });
+  assert.deepEqual(hpStep, { id: "s1", by: "gm", label: "Goblin took 6 damage", tokenId: "goblin", kind: "hp", hp: [20, 18], temp: [4, 0] });
+  // A caller's own label wins, with whitespace tidied and length capped.
+  assert.equal(sheetHistoryEntry({ id: "s2", tokenId: "goblin", ops: [{ op: "damage", n: 6 }], before, after: damaged, label: "  Thorin   — Longsword → Goblin  " }).label, "Thorin — Longsword → Goblin");
+  assert.equal(sheetHistoryEntry({ id: "s2", tokenId: "goblin", ops: [{ op: "damage", n: 6 }], before, after: damaged, label: "x".repeat(300) }).label.length, 96);
+
+  // Anything that is not pure HP keeps the previous sheet and a signature of the result.
+  const edited = applySheetOps(before, [{ op: "set", field: "ac", value: 17 }]);
+  const editStep = sheetHistoryEntry({ id: "s3", by: "p1", tokenId: "goblin", name: "Goblin", ops: [{ op: "set", field: "ac", value: 17 }], before, after: edited });
+  assert.equal(editStep.kind, "edit");
+  assert.deepEqual(editStep.before, before);
+  assert.equal(editStep.label, "Goblin: statblock edited");
+  assert.equal(typeof editStep.afterSig, "string");
+  const removed = sheetHistoryEntry({ id: "s4", tokenId: "goblin", name: "Goblin", ops: [{ op: "remove" }], before, after: null });
+  assert.deepEqual([removed.kind, removed.before, typeof removed.afterSig], ["edit", before, "string"]);
+  const added = sheetHistoryEntry({ id: "s5", tokenId: "goblin", name: "Goblin", ops: [{ op: "replace", sheet: edited }], before: null, after: edited });
+  assert.deepEqual([added.kind, added.before, added.label], ["edit", null, "Goblin: statblock added"]);
+  assert.notEqual(removed.afterSig, added.afterSig);
+  // A request that mixes an HP change with an edit is treated as an edit.
+  const mixed = sheetHistoryEntry({ id: "s6", tokenId: "goblin", name: "Goblin", ops: [{ op: "damage", n: 2 }, { op: "set", field: "ac", value: 17 }], before, after: applySheetOps(before, [{ op: "damage", n: 2 }, { op: "set", field: "ac", value: 17 }]) });
+  assert.equal(mixed.kind, "edit");
+
+  // Nothing changed, or there is no token: no step.
+  assert.equal(sheetHistoryEntry({ id: "s7", tokenId: "goblin", ops: [{ op: "damage", n: 6 }], before, after: before }), null);
+  assert.equal(sheetHistoryEntry({ id: "s8", tokenId: "goblin", ops: [{ op: "damage", n: 6 }], before: null, after: null }), null);
+  assert.equal(sheetHistoryEntry({ id: "s9", tokenId: "", ops: [], before, after: edited }), null);
+  // The step survives a round trip through scene metadata.
+  assert.deepEqual(readHistory({ [HISTORY_KEY]: JSON.parse(JSON.stringify({ version: 1, entries: [hpStep, editStep, removed, added] })) }).entries,
+    [hpStep, editStep, removed, added]);
+});
+
+test("fallback labels describe what a request did", () => {
+  assert.equal(describeSheetOps([{ op: "damage", n: 7 }], "Goblin"), "Goblin took 7 damage");
+  assert.equal(describeSheetOps([{ op: "heal", n: 3 }], "Goblin"), "Goblin healed 3");
+  assert.equal(describeSheetOps([{ op: "damage", n: 2 }, { op: "damage", n: 3 }], "Goblin"), "Goblin took 5 damage");
+  assert.equal(describeSheetOps([{ op: "replace", sheet: {} }], "Goblin", false), "Goblin: statblock added");
+  assert.equal(describeSheetOps([{ op: "replace", sheet: {} }], "Goblin"), "Goblin: statblock replaced");
+  assert.equal(describeSheetOps([{ op: "remove" }], "Goblin"), "Goblin: statblock removed");
+  assert.equal(describeSheetOps([{ op: "set", field: "ac", value: 16 }], "Goblin"), "Goblin: statblock edited");
+  assert.equal(describeSheetOps([{ op: "damage", n: 2 }, { op: "set", field: "ac", value: 16 }], "Goblin"), "Goblin: statblock edited");
+  assert.equal(describeSheetOps(null), "Token: statblock edited");
+});
+
+test("an HP step gives back exactly what it took, even after other hits", () => {
+  const start = normalizeSheet({ name: "Goblin", hp: 20, maxHp: 20, tempHp: 4 });
+  const first = applySheetOps(start, [{ op: "damage", n: 6 }]); // temp soaks 4, hp 20 -> 18
+  const second = applySheetOps(first, [{ op: "damage", n: 5 }]); // 18 -> 13
+  const step1 = sheetHistoryEntry({ id: "a", tokenId: "g", ops: [{ op: "damage", n: 6 }], before: start, after: first });
+  const step2 = sheetHistoryEntry({ id: "b", tokenId: "g", ops: [{ op: "damage", n: 5 }], before: first, after: second });
+  assert.deepEqual([first.hp, first.tempHp, second.hp], [18, 0, 13]);
+
+  // Newest first: an exact restore.
+  assert.deepEqual(planSheetUndo(step2, second), { ops: [{ op: "set", field: "hp", value: 18 }] });
+  // Out of order: still exactly the 2 hp and 4 temp that step took.
+  const plan = planSheetUndo(step1, second);
+  assert.deepEqual(plan, { ops: [{ op: "set", field: "hp", value: 15 }, { op: "set", field: "tempHp", value: 4 }] });
+  // With both steps taken back, the token is where it started.
+  const afterStep1 = applySheetOps(second, plan.ops);
+  assert.deepEqual(afterStep1, { ...second, hp: 15, tempHp: 4 });
+  assert.deepEqual(applySheetOps(afterStep1, planSheetUndo(step2, afterStep1).ops), start);
+
+  // Already back: nothing to write, and a retry cannot apply the change twice.
+  assert.deepEqual(planSheetUndo(step1, start), { ops: [] });
+  // Undoing a heal takes the healing back.
+  const healed = applySheetOps(first, [{ op: "heal", n: 5 }]);
+  const healStep = sheetHistoryEntry({ id: "c", tokenId: "g", ops: [{ op: "heal", n: 5 }], before: first, after: healed });
+  assert.deepEqual(planSheetUndo(healStep, healed), { ops: [{ op: "set", field: "hp", value: 18 }] });
+  // HP never goes past the current maximum or below zero.
+  const lowered = normalizeSheet({ name: "Goblin", hp: 8, maxHp: 8 });
+  assert.deepEqual(planSheetUndo(step1, lowered), { ops: [{ op: "set", field: "tempHp", value: 4 }] }); // 8 + 2 is already the max
+  assert.equal(planSheetUndo(step2, lowered), null); // hp is already at the max and the step touched no temp HP
+  assert.deepEqual(planSheetUndo(healStep, normalizeSheet({ hp: 2, maxHp: 20 })), { ops: [{ op: "set", field: "hp", value: 0 }] });
+  // No sheet left on the token: nothing to give back to.
+  assert.equal(planSheetUndo(step1, null), null);
+  assert.equal(planSheetUndo({ kind: "edit", tokenId: "g", before: null, afterSig: "x" }, second), null);
+  assert.equal(planSheetUndo(null, second), null);
+});
+
+test("a statblock step restores the previous sheet only while nothing else touched it", () => {
+  const before = normalizeSheet({ name: "Goblin", hp: 7, maxHp: 7, ac: 15 });
+  const after = applySheetOps(before, [{ op: "set", field: "ac", value: 17 }]);
+  const step = sheetHistoryEntry({ id: "e", tokenId: "g", ops: [{ op: "set", field: "ac", value: 17 }], before, after });
+  assert.deepEqual(planSheetUndo(step, after), { ops: [{ op: "replace", sheet: before }] });
+  assert.deepEqual(applySheetOps(after, planSheetUndo(step, after).ops), before);
+  // An HP hit since then is not overwritten.
+  assert.equal(planSheetUndo(step, applySheetOps(after, [{ op: "damage", n: 3 }])), null);
+  // Already back.
+  assert.deepEqual(planSheetUndo(step, before), { ops: [] });
+  // A step that created the sheet removes it again.
+  const created = sheetHistoryEntry({ id: "c", tokenId: "g", ops: [{ op: "replace", sheet: after }], before: null, after });
+  assert.deepEqual(planSheetUndo(created, after), { ops: [], remove: true });
+  assert.deepEqual(planSheetUndo(created, null), { ops: [] }); // already gone
+  assert.equal(planSheetUndo(created, before), null); // a different sheet is there now
+  // A step that removed the sheet puts it back.
+  const removed = sheetHistoryEntry({ id: "r", tokenId: "g", ops: [{ op: "remove" }], before, after: null });
+  assert.deepEqual(planSheetUndo(removed, null), { ops: [{ op: "replace", sheet: before }] });
+  assert.equal(planSheetUndo(removed, after), null);
+});
+
+test("initiative steps restore the previous value, all tokens or nothing", () => {
+  const added = initiativeHistoryEntry({ id: "i1", by: "gm", action: "add", items: [
+    { id: "a", name: "Aster", before: null, after: 14 }, { id: "b", name: "Boar", before: null, after: 9 },
+  ] });
+  assert.deepEqual(added, { id: "i1", by: "gm", kind: "initiative", label: "Added to initiative: Aster, Boar", items: [{ id: "a", before: null, after: 14 }, { id: "b", before: null, after: 9 }] });
+  assert.deepEqual(planInitiativeUndo(added, { a: 14, b: 9 }), [{ id: "a", initiative: null }, { id: "b", initiative: null }]);
+  assert.deepEqual(planInitiativeUndo(added, { a: null, b: null }), []); // already back
+  assert.equal(planInitiativeUndo(added, { a: 14 }), null); // a token left the scene
+  assert.equal(planInitiativeUndo(added, { a: 14, b: 12 }), null); // one moved on
+
+  const set = initiativeHistoryEntry({ id: "i2", action: "set", items: [{ id: "a", name: "Aster", before: 14, after: 20 }] });
+  assert.equal(set.label, "Initiative: Aster 14 → 20");
+  assert.deepEqual(planInitiativeUndo(set, { a: 20 }), [{ id: "a", initiative: 14 }]);
+  assert.deepEqual(planInitiativeUndo(set, { a: 14 }), []);
+  assert.equal(planInitiativeUndo(set, { a: 18 }), null);
+  const firstSet = initiativeHistoryEntry({ id: "i3", action: "set", items: [{ id: "a", name: "Aster", before: null, after: 14 }] });
+  assert.equal(firstSet.label, "Added Aster to initiative at 14");
+  const removed = initiativeHistoryEntry({ id: "i4", action: "remove", items: [{ id: "a", name: "Aster", before: 14, after: null }] });
+  assert.equal(removed.label, "Removed from initiative: Aster");
+  assert.deepEqual(planInitiativeUndo(removed, { a: null }), [{ id: "a", initiative: 14 }]);
+  // Nothing actually changed: no step.
+  assert.equal(initiativeHistoryEntry({ id: "i5", action: "set", items: [{ id: "a", name: "Aster", before: 14, after: 14 }, { id: "b", name: "Boar", before: null, after: null }] }), null);
+  assert.equal(initiativeHistoryEntry({ id: "i6", action: "add", items: [] }), null);
+  assert.equal(planInitiativeUndo({ kind: "turn" }, { a: 14 }), null);
+});
+
+test("turn steps move the pointer back, and labels name the combatants", () => {
+  const order = [{ id: "a", name: "Aster" }, { id: "b", name: "Boar" }];
+  const idle = { ...EMPTY_TURN };
+  const started = { active: true, round: 1, currentId: "a" };
+  const second = { active: true, round: 1, currentId: "b" };
+  const wrapped = { active: true, round: 2, currentId: "a" };
+  assert.equal(describeTurnOp("start", idle, started, order), "Combat started: Aster first");
+  assert.equal(describeTurnOp("next", started, second, order), "Turn: Aster → Boar");
+  assert.equal(describeTurnOp("next", second, wrapped, order), "Turn: Boar → Aster (round 2)");
+  assert.equal(describeTurnOp("previous", wrapped, second, order), "Turn: Aster → Boar (round 1)");
+  assert.equal(describeTurnOp("end", second, idle, order), "Combat ended");
+  assert.equal(describeTurnOp("next", idle, started, order), "Turn: Aster (round 1)");
+  assert.equal(describeTurnOp("next", second, { active: true, round: 1, currentId: "gone" }, order), "Turn: Boar → someone");
+
+  const step = turnHistoryEntry({ id: "t1", by: "gm", label: describeTurnOp("next", started, second, order), before: started, after: second });
+  assert.deepEqual(step, { id: "t1", by: "gm", kind: "turn", label: "Turn: Aster → Boar", before: started, after: second });
+  assert.deepEqual(planTurnUndo(step, second), started);
+  assert.deepEqual(planTurnUndo(step, started), started); // already back
+  assert.equal(planTurnUndo(step, wrapped), null); // moved on
+  assert.equal(planTurnUndo(step, idle), null);
+  assert.equal(turnHistoryEntry({ id: "t2", before: second, after: second }), null);
+  assert.equal(planTurnUndo({ kind: "hp" }, second), null);
+  // Stored turn steps are normalized on the way in.
+  assert.deepEqual(readHistory({ [HISTORY_KEY]: { entries: [{ ...step, after: { active: true, round: 1.9, currentId: "b" } }] } }).entries[0].after, second);
+});
+
+test("history keeps the newest steps within its count and size budget", () => {
+  const step = (id, by = "gm") => ({ id, by, kind: "hp", label: `step ${id}`, tokenId: "g", hp: [10, 5], temp: [0, 0] });
+  assert.equal(HISTORY_KEY, "rodeo.arcanearena.combat/history");
+  assert.deepEqual(readHistory(null), { version: 1, entries: [] });
+  assert.deepEqual(readHistory({ [HISTORY_KEY]: { entries: "nope" } }), { version: 1, entries: [] });
+  assert.deepEqual(readHistory({ [HISTORY_KEY]: { entries: [step("a")] } }).entries, [step("a")]);
+
+  // Only the newest MAX_HISTORY_ENTRIES steps are kept.
+  let history = { version: 1, entries: [] };
+  for (let i = 1; i <= MAX_HISTORY_ENTRIES + 5; i++) history = pushHistory(history, step(`s${i}`));
+  assert.equal(history.entries.length, MAX_HISTORY_ENTRIES);
+  assert.deepEqual(history.entries.map((entry) => entry.id), Array.from({ length: MAX_HISTORY_ENTRIES }, (_, i) => `s${i + 6}`));
+  assert.deepEqual(dropHistoryEntry(history, "s7").entries.map((entry) => entry.id), history.entries.map((entry) => entry.id).filter((id) => id !== "s7"));
+
+  // Malformed steps are dropped rather than trusted; a repeated id is kept once.
+  const messy = readHistory({ [HISTORY_KEY]: { entries: [
+    step("a"), step("a"), null, "x", { id: "b" }, { ...step("c"), hp: [1] }, { ...step("d"), kind: "weird" },
+    { ...step("e"), by: 5 }, { ...step("f"), hp: [10, -1] }, { ...step("g"), temp: [0, 1.5] },
+    { id: "h", by: "gm", kind: "edit", tokenId: "g", before: "nope", afterSig: "x" },
+    { id: "i", by: "gm", kind: "edit", tokenId: "g", before: null, afterSig: "x" },
+    { id: "j", by: "gm", kind: "initiative", items: [{ id: "a", before: 1, after: "x" }] },
+    { id: "k", by: "gm", kind: "turn", before: { active: true }, after: null },
+    { ...step("l"), label: "x".repeat(300) },
+  ] } });
+  assert.deepEqual(messy.entries.map((entry) => entry.id), ["a", "e", "i", "l"]);
+  assert.deepEqual(messy.entries.map((entry) => entry.by), ["gm", "", "gm", "gm"]);
+  assert.equal(messy.entries[3].label.length, 96);
+  // A malformed step is never appended.
+  assert.deepEqual(pushHistory({ version: 1, entries: [step("keep")] }, { id: "nope" }).entries.map((entry) => entry.id), ["keep"]);
+
+  // Big statblock steps push older ones out instead of blowing the budget.
+  const big = (id, attacks = 9) => ({
+    id, by: "gm", kind: "edit", label: id, tokenId: "g", afterSig: "sig",
+    before: normalizeSheet({ name: "Big", attacks: Array.from({ length: attacks }, () => ({ name: "y".repeat(40), notes: "z".repeat(160), damage: "1d8" })) }),
+  });
+  const bigSize = JSON.stringify(big("x")).length;
+  assert.ok(bigSize > MAX_HISTORY_BYTES / 4 && bigSize < MAX_HISTORY_BYTES / 2, `a big step is ${bigSize} bytes`);
+  let heavy = pushHistory({ version: 1, entries: [step("old")] }, big("b1"));
+  heavy = pushHistory(heavy, big("b2"));
+  heavy = pushHistory(heavy, big("b3"));
+  heavy = pushHistory(heavy, big("b4"));
+  assert.ok(JSON.stringify(heavy).length <= MAX_HISTORY_BYTES);
+  assert.equal(heavy.entries.at(-1).id, "b4");
+  assert.ok(!heavy.entries.some((entry) => entry.id === "old"));
+  assert.ok(heavy.entries.length < 4);
+  // A single step larger than the whole budget is not recorded at all.
+  const huge = big("huge", 32);
+  assert.ok(JSON.stringify(huge).length > MAX_HISTORY_BYTES);
+  assert.deepEqual(pushHistory(heavy, huge).entries.map((entry) => entry.id), heavy.entries.map((entry) => entry.id));
+});
+
+test("a GM reverts the newest step; anyone else reverts only their own newest step", () => {
+  const history = { version: 1, entries: [step("a", "gm"), step("b", "p1"), step("c", "gm"), step("d", "p2")] };
+  function step(id, by) { return { id, by, kind: "hp", label: id, tokenId: "g", hp: [10, 5], temp: [0, 0] }; }
+  assert.deepEqual(pickUndoEntry(history, { by: "gm", any: true }), { entry: step("d", "p2"), index: 3 });
+  assert.deepEqual(pickUndoEntry(history, { by: "p1" }), { entry: step("b", "p1"), index: 1 });
+  assert.deepEqual(pickUndoEntry(history, { by: "p2" }), { entry: step("d", "p2"), index: 3 });
+  assert.equal(pickUndoEntry(history, { by: "p3" }), null);
+  assert.equal(pickUndoEntry(history, { by: "" }), null);
+  assert.equal(pickUndoEntry(history), null);
+  assert.equal(pickUndoEntry({ version: 1, entries: [] }, { by: "gm", any: true }), null);
 });

@@ -14,6 +14,7 @@ presentation, and `js/vendor/obr-sdk.mjs` is the vendored third-party SDK.
 | Token sheet and attacks | `item.metadata["rodeo.arcanearena.combat/sheet"]` |
 | Initiative | `item.metadata["rodeo.arcanearena.combat/initiative"]` |
 | Active turn and round | Scene metadata `rodeo.arcanearena.combat/turn` |
+| Undo history | Scene metadata `rodeo.arcanearena.combat/history` (last 20 steps, 8 kB cap) |
 | Statblock library | Player metadata `rodeo.arcanearena.combat/library` (one per user) |
 
 The token is the source of truth for its own data. UI code reads it on Owlbear
@@ -46,6 +47,28 @@ with the entry's `hp` set to `maxHp` and the token's own name.
 The **Initiative and turns** section owns initiative writes and the scene's
 turn pointer. The GM client repairs the pointer if the active token leaves the
 order or is deleted.
+
+## Undo
+
+The **undo history** section keeps the last few actions in scene metadata, so
+every client sees the same steps and the GM can take them back. Each
+GM-applied write records one step beside it: an HP change stores the
+before/after `hp` and `tempHp`, a statblock edit stores the previous sheet and
+a signature of the result, an initiative or turn change stores the before/after
+values. Requests that changed nothing leave no step, and a failed history write
+is only warned about — it never fails the action. Old steps are dropped beyond
+20 entries or 8 kB, which keeps the history well inside the 16 kB Owlbear
+documents for metadata.
+
+**↶ Undo** in the panel header (or `Ctrl+Z`) asks the GM to revert a step: the
+newest one for a GM, the requester's own newest one for a player. A player's
+request travels over the room channel like a sheet op; the GM's verdict is
+broadcast so every client can log it and announce it. A step is only applied
+while its data is still as the step left it. An HP step gives back exactly what
+it took, so it still works when other hits landed in between; a statblock step
+is skipped rather than applied over later changes; a step whose token has left
+the scene is skipped. A spent or skipped step is dropped so it never blocks the
+ones behind it. Undo is not itself recorded, and there is no redo.
 
 ## Scope
 
